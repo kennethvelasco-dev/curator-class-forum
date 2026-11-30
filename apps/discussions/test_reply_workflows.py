@@ -89,9 +89,12 @@ class ThreadReplyWorkflowTests(TestCase):
         self.assertRedirects(response, self.url)
         reply = Reply.objects.get(thread=self.thread)
         alias = ThreadAlias.objects.get(thread=self.thread, user=self.member)
+
         page = self.client.get(self.url)
+
         self.assertContains(page, alias.label)
         self.assertNotContains(page, "Detail Member")
+        self.assertNotContains(page, self.member.email)
         self.assertTrue(reply.is_anonymous)
 
     def test_reply_submission_key_prevents_duplicate_retries(self):
@@ -196,6 +199,58 @@ class ThreadReplyWorkflowTests(TestCase):
         self.assertEqual(get_response.status_code, 404)
         self.assertEqual(post_response.status_code, 404)
         self.assertFalse(Reply.objects.filter(body="Unauthorized").exists())
+
+    def test_anonymous_reply_author_sees_the_same_pseudonym(self):
+        self.client.post(
+            self.url,
+            self.reply_data("My anonymous answer", anonymous=True),
+        )
+
+        alias = ThreadAlias.objects.get(thread=self.thread, user=self.member)
+
+        self.client.force_login(self.member)
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, alias.label)
+        self.assertNotContains(response, self.member.full_name)
+        self.assertNotContains(response, self.member.email)
+
+    def test_anonymous_reply_does_not_expose_author_model_in_context(self):
+        self.client.post(
+            self.url,
+            self.reply_data("Private identity", anonymous=True),
+        )
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 200)
+
+        reply_items = response.context["reply_items"]
+
+        self.assertEqual(len(reply_items), 1)
+        self.assertIsInstance(reply_items[0], dict)
+        self.assertNotIn("author", reply_items[0])
+        self.assertNotIn("user", reply_items[0])
+        self.assertNotIn("email", reply_items[0])
+
+    def test_anonymous_reply_alias_is_stable_after_page_reload(self):
+        self.client.post(
+            self.url,
+            self.reply_data("Stable anonymous identity", anonymous=True),
+        )
+
+        alias = ThreadAlias.objects.get(thread=self.thread, user=self.member)
+
+        first_response = self.client.get(self.url)
+        second_response = self.client.get(self.url)
+
+        self.assertContains(first_response, alias.label)
+        self.assertContains(second_response, alias.label)
+        self.assertEqual(
+            ThreadAlias.objects.filter(thread=self.thread, user=self.member).count(),
+            1,
+        )
 
     def reply_data(self, body, anonymous=False):
         data = {
