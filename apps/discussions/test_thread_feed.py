@@ -3,6 +3,7 @@ from datetime import timedelta
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
+from django.utils import dateformat
 from django.utils import timezone
 
 from apps.channels.models import Channel, ChannelType
@@ -65,24 +66,24 @@ class ThreadFeedTests(TestCase):
         )
 
     def test_feed_shows_counts_and_sorts_by_recent_reply_without_showing_replies(self):
-        older_thread = Thread.objects.create(
-            channel=self.channel,
-            author=self.author,
-            title="Older thread",
-            body="Older body",
-        )
-        recently_active = Thread.objects.create(
+        replied_thread = Thread.objects.create(
             channel=self.channel,
             author=self.author,
             title="Recently active thread",
             body="Recent body",
         )
+        newer_thread = Thread.objects.create(
+            channel=self.channel,
+            author=self.author,
+            title="Newer unreplied thread",
+            body="Newer body",
+        )
         Reply.objects.create(
-            thread=recently_active,
+            thread=replied_thread,
             author=self.replier,
             body="Reply body hidden from feed",
         )
-        Thread.objects.filter(pk=older_thread.pk).update(
+        Thread.objects.filter(pk=replied_thread.pk).update(
             created_at=timezone.now() - timedelta(days=2)
         )
 
@@ -92,12 +93,18 @@ class ThreadFeedTests(TestCase):
         items = response.context["thread_items"]
         self.assertEqual(items[0]["title"], "Recently active thread")
         self.assertEqual(items[0]["reply_count"], 1)
+        self.assertEqual(items[1]["title"], "Newer unreplied thread")
         self.assertEqual(items[1]["reply_count"], 0)
         self.assertContains(response, "Last activity")
         self.assertNotContains(response, "Reply body hidden from feed")
+        expected_datetime = dateformat.format(
+            timezone.localtime(items[0]["last_activity"]),
+            "c",
+        )
+        self.assertContains(response, 'datetime="{}"'.format(expected_datetime))
 
     def test_feed_paginates_twenty_threads_per_page(self):
-        Thread.objects.bulk_create(
+        expected_threads = Thread.objects.bulk_create(
             [
                 Thread(
                     channel=self.channel,
@@ -114,4 +121,50 @@ class ThreadFeedTests(TestCase):
 
         self.assertEqual(len(first_page.context["thread_items"]), 20)
         self.assertEqual(len(second_page.context["thread_items"]), 1)
-        self.assertEqual(first_page.context["page_obj"].paginator.num_pages, 2)
+        first_ids = {item["id"] for item in first_page.context["thread_items"]}
+        second_ids = {item["id"] for item in second_page.context["thread_items"]}
+        expected_ids = {thread.pk for thread in expected_threads}
+        self.assertTrue(first_ids.isdisjoint(second_ids))
+        self.assertEqual(first_ids | second_ids, expected_ids)
+        self.assertEqual(first_page.context["pagination"]["number"], 1)
+        self.assertTrue(first_page.context["pagination"]["has_next"])
+
+    def test_activity_snapshot_keeps_page_boundaries_stable(self):
+        threads = Thread.objects.bulk_create(
+            [
+                Thread(
+                    channel=self.channel,
+                    author=self.author,
+                    title="Snapshot thread {}".format(index),
+                    body="Body",
+                )
+                for index in range(21)
+            ]
+        )
+        first_page = self.client.get(self.url)
+        first_ids = {item["id"] for item in first_page.context["thread_items"]}
+
+        Reply.objects.create(
+            thread=threads[0],
+            author=self.replier,
+            body="This reply arrives after the feed snapshot",
+        )
+        second_page = self.client.get(
+            self.url,
+            {
+                "page": 2,
+                "snapshot": first_page.context["pagination"]["snapshot"],
+            },
+        )
+        second_ids = {item["id"] for item in second_page.context["thread_items"]}
+
+        self.assertEqual(second_ids, {threads[0].pk})
+        self.assertTrue(first_ids.isdisjoint(second_ids))
+
+    def test_invalid_snapshot_is_rejected(self):
+        response = self.client.get(
+            self.url,
+            {"snapshot": "tampered"},
+        )
+
+        self.assertEqual(response.status_code, 404)
