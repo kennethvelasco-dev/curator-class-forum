@@ -1,4 +1,4 @@
-from unittest import mock
+﻿from unittest import mock
 from uuid import uuid4
 
 from django.contrib.auth import get_user_model
@@ -222,6 +222,13 @@ class ThreadReplyWorkflowTests(TestCase):
             self.reply_data("Private identity", anonymous=True),
         )
 
+        # Verify the persisted reply is actually anonymous.
+        reply = Reply.objects.get(
+            thread=self.thread,
+            body="Private identity",
+        )
+        self.assertTrue(reply.is_anonymous)
+
         response = self.client.get(self.url)
 
         self.assertEqual(response.status_code, 200)
@@ -230,9 +237,18 @@ class ThreadReplyWorkflowTests(TestCase):
 
         self.assertEqual(len(reply_items), 1)
         self.assertIsInstance(reply_items[0], dict)
-        self.assertNotIn("author", reply_items[0])
-        self.assertNotIn("user", reply_items[0])
-        self.assertNotIn("email", reply_items[0])
+
+        # Check the top-level reply context.
+        for forbidden_key in ("author", "user", "email", "author_id"):
+            self.assertNotIn(forbidden_key, reply_items[0])
+
+                # Ensure the nested identity exposes only approved public fields.
+        identity = reply_items[0]["identity"]
+
+        self.assertEqual(
+            set(vars(identity)),
+            {"display_name", "is_anonymous", "show_author_badge"},
+        )
 
     def test_anonymous_reply_alias_is_stable_after_page_reload(self):
         self.client.post(
