@@ -191,9 +191,20 @@ class ThreadListRenderingTests(WorkflowBase):
         self.client.force_login(self.other)
         response = self.client.get(self.subject_url)
         self.assertNotIn("threads", response.context)
+        self.assertNotIn("page_obj", response.context)
+        self.assertNotIn("object_list", response.context["pagination"])
         (item,) = response.context["thread_items"]
         self.assertEqual(
-            set(item), {"id", "title", "body", "created_at", "identity"}
+            set(item),
+            {
+                "id",
+                "title",
+                "body",
+                "created_at",
+                "reply_count",
+                "last_activity",
+                "identity",
+            },
         )
         values = [v for ctx in response.context for v in ctx.flatten().values()]
         self.assertFalse(
