@@ -32,3 +32,33 @@ class ThreadCreateForm(AnonymityFormMixin, forms.Form):
             "max_length": "The question details cannot exceed 10,000 characters.",
         },
     )
+
+
+class ReplyCreateForm(AnonymityFormMixin, forms.Form):
+    """Validate a single-level reply."""
+
+    body = forms.CharField(
+        label="Reply",
+        strip=True,
+        max_length=10000,
+        widget=forms.Textarea(
+            attrs={"rows": 5, "placeholder": "Write a reply..."}
+        ),
+        error_messages={
+            "required": "Please enter a reply.",
+            "max_length": "The reply cannot exceed 10,000 characters.",
+        },
+    )
+
+
+class ThreadEditForm(forms.Form):
+    """Edit the title and body of an authored thread."""
+
+    title = forms.CharField(max_length=255, strip=True)
+    body = forms.CharField(max_length=10000, strip=True, widget=forms.Textarea)
+
+
+class ReplyEditForm(forms.Form):
+    """Edit the body of an authored reply."""
+
+    body = forms.CharField(max_length=10000, strip=True, widget=forms.Textarea)

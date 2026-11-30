@@ -4,6 +4,9 @@
 from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
+from django.core.paginator import Paginator
+from django.db.models import Count, F, Max
+from django.db.models.functions import Coalesce
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.cache import never_cache
@@ -117,7 +120,18 @@ def subject_channel(request, server_id, channel_id):
     ):
         raise Http404
 
-    threads = list(channel.threads.order_by("-created_at"))
+    threads = (
+        channel.threads.annotate(
+            reply_count=Count("replies"),
+            last_activity=Coalesce(
+                Max("replies__created_at"),
+                F("created_at"),
+            ),
+        )
+        .order_by("-last_activity", "-pk")
+    )
+    page_obj = Paginator(threads, 20).get_page(request.GET.get("page"))
+    threads = list(page_obj.object_list)
     # Only display-safe fields reach the template: no author, e-mail, or id.
     thread_items = [
         {
@@ -125,6 +139,8 @@ def subject_channel(request, server_id, channel_id):
             "title": thread.title,
             "body": thread.body,
             "created_at": thread.created_at,
+            "reply_count": thread.reply_count,
+            "last_activity": thread.last_activity,
             "identity": identity,
         }
         for thread, identity in zip(threads, resolve_thread_identities(threads))
@@ -137,6 +153,7 @@ def subject_channel(request, server_id, channel_id):
             "channel": channel,
             "can_edit": can_view_server_member_list(request.user, server),
             "thread_items": thread_items,
+            "page_obj": page_obj,
         },
     )
 
@@ -283,17 +300,17 @@ def edit_subject_channel(request, server_id, channel_id):
                         ]
                     )
 
-            if not form.errors:
-                messages.success(
-                    request,
-                    "Subject channel updated successfully.",
-                )
+                if not form.errors:
+                    messages.success(
+                        request,
+                        "Subject channel updated successfully.",
+                    )
 
-                return redirect(
-                "channels:subject",
-                server_id=server.pk,
-                channel_id=channel.pk,
-                )
+                    return redirect(
+                        "channels:edit_subject",
+                        server_id=server.pk,
+                        channel_id=channel.pk,
+                    )
                 
     else:
         form = SubjectChannelEditForm(initial=initial_data)
