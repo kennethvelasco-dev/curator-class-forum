@@ -44,12 +44,33 @@
             <p class="muted">No replies yet.</p>
             {% endfor %}
         </div>
+        {% if reply_pagination.has_other_pages %}
+        <nav class="pagination" aria-label="Reply pagination">
+            {% if reply_pagination.has_previous %}
+            <a href="{{ reply_pagination.previous_url }}" rel="prev">Previous</a>
+            {% else %}
+            <span aria-disabled="true">Previous</span>
+            {% endif %}
+            <span>Page {{ reply_pagination.number }} of {{ reply_pagination.num_pages }}</span>
+            {% if reply_pagination.has_next %}
+            <a href="{{ reply_pagination.next_url }}" rel="next">Next</a>
+            {% else %}
+            <span aria-disabled="true">Next</span>
+            {% endif %}
+        </nav>
+        {% endif %}
     </section>
 
     <section class="reply-form-section">
         <h2>Reply</h2>
         <form method="post" class="account-form">
             {% csrf_token %}
+            {% for error in form.non_field_errors %}
+            <p class="form-error">{{ error }}</p>
+            {% endfor %}
+            {% for hidden in form.hidden_fields %}
+            {{ hidden }}
+            {% endfor %}
             {{ form.body.label_tag }}
             {{ form.body }}
             {% for error in form.body.errors %}
