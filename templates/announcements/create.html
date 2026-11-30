@@ -1,0 +1,57 @@
+
+{% extends "base.html" %}
+
+{% block title %}Create Announcement | Curator{% endblock %}
+
+{% block content %}
+<section class="subject-channel-page">
+    <div class="account-card subject-channel-card">
+        <p class="eyebrow">{{ server.name }}</p>
+        <h1>Create Announcement</h1>
+        <p class="account-intro">
+            Share class updates, assignments, quizzes, exams, activities,
+            deadlines, events, learning materials, and general announcements.
+        </p>
+
+        {% if messages %}
+            {% for message in messages %}
+                <div class="form-message" role="status">
+                    {{ message }}
+                </div>
+            {% endfor %}
+        {% endif %}
+
+        <form method="post" class="account-form">
+            {% csrf_token %}
+
+            {% for field in form %}
+                <div class="form-field">
+                    <label for="{{ field.id_for_label }}">
+                        {{ field.label }}
+                    </label>
+
+                    {{ field }}
+
+                    {% if field.help_text %}
+                        <small>{{ field.help_text }}</small>
+                    {% endif %}
+
+                    {% for error in field.errors %}
+                        <p class="form-error" role="alert">
+                            {{ error }}
+                        </p>
+                    {% endfor %}
+                </div>
+            {% endfor %}
+
+            {% for error in form.non_field_errors %}
+                <p class="form-error" role="alert">{{ error }}</p>
+            {% endfor %}
+
+            <button type="submit" class="button">
+                Publish Announcement
+            </button>
+        </form>
+    </div>
+</section>
+{% endblock %}

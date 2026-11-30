@@ -1454,7 +1454,7 @@ class CorCleanupMigrationTests(TransactionTestCase):
         executor = MigrationExecutor(connection)
         current_targets = executor.loader.graph.leaf_nodes()
         migrate_from_targets = [
-            target for target in current_targets if target[0] != "servers"
+            target for target in current_targets if target[0] not in ("servers", "announcements")
         ]
         migrate_from_targets.append(migrate_from)
         executor.migrate(migrate_from_targets)
@@ -1502,7 +1502,7 @@ class CorCleanupMigrationTests(TransactionTestCase):
                     cases.append((model.__name__, row.pk, status, file_key))
 
             migrate_to_targets = [
-                target for target in current_targets if target[0] != "servers"
+                target for target in current_targets if target[0] not in ("servers", "announcements")
             ]
             migrate_to_targets.append(migrate_to)
             MigrationExecutor(connection).migrate(migrate_to_targets)

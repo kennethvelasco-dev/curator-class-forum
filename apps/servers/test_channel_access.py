@@ -713,7 +713,7 @@ class MigrationBackfillTests(TransactionTestCase):
         current_targets = executor.loader.graph.leaf_nodes()
 
         migrate_from_targets = [
-            t for t in current_targets if t[0] != "channels"
+            t for t in current_targets if t[0] not in ("channels", "announcements")
         ]
         migrate_from_targets.append(("channels", "0001_initial"))
         executor.migrate(migrate_from_targets)
@@ -777,55 +777,64 @@ class MigrationBackfillTests(TransactionTestCase):
         current_targets = executor.loader.graph.leaf_nodes()
 
         migrate_from_targets = [
-            t for t in current_targets if t[0] != "channels"
+            t for t in current_targets
+            if t[0] not in ("channels", "announcements")
         ]
         migrate_from_targets.append(("channels", "0001_initial"))
-        executor.migrate(migrate_from_targets)
 
-        legacy_apps = executor.loader.project_state(
-            migrate_from_targets
-        ).apps
-        LegacyChannel = legacy_apps.get_model("channels", "Channel")
-        LegacyServer = legacy_apps.get_model("servers", "Server")
+        try:
+            executor.migrate(migrate_from_targets)
 
-        server = LegacyServer.objects.create(
-            name="Legacy Class", slug="legacy-class"
-        )
-        LegacyChannel.objects.create(
-            server=server,
-            name="Legacy Subject 1",
-            slug="legacy-subject-1",
-            channel_type="subject",
-        )
-        LegacyChannel.objects.create(
-            server=server,
-            name="Legacy Subject 2",
-            slug="legacy-subject-2",
-            channel_type="subject",
-        )
+            legacy_apps = executor.loader.project_state(
+                migrate_from_targets
+            ).apps
+            LegacyChannel = legacy_apps.get_model("channels", "Channel")
+            LegacyServer = legacy_apps.get_model("servers", "Server")
 
-        migrate_to_targets = [
-            t for t in current_targets if t[0] != "channels"
-        ]
-        migrate_to_targets.append(
-            ("channels", "0002_channel_subject_code_and_more")
-        )
-        MigrationExecutor(connection).migrate(migrate_to_targets)
-
-        migrated_apps = MigrationExecutor(connection).loader.project_state(
-            migrate_to_targets
-        ).apps
-        MigratedChannel = migrated_apps.get_model("channels", "Channel")
-        channels = list(
-            MigratedChannel.objects.filter(
-                slug__in=("legacy-subject-1", "legacy-subject-2")
+            server = LegacyServer.objects.create(
+                name="Legacy Class", slug="legacy-class"
             )
-        )
-        codes = {c.subject_code for c in channels}
-        self.assertEqual(len(codes), 2)
-        self.assertTrue(
-            all(c.startswith("legacy-channel-") for c in codes)
-        )
+            LegacyChannel.objects.create(
+                server=server,
+                name="Legacy Subject 1",
+                slug="legacy-subject-1",
+                channel_type="subject",
+            )
+            LegacyChannel.objects.create(
+                server=server,
+                name="Legacy Subject 2",
+                slug="legacy-subject-2",
+                channel_type="subject",
+            )
+
+            migrate_to_targets = [
+                t for t in current_targets
+                if t[0] not in ("channels", "announcements")
+            ]
+            migrate_to_targets.append(
+                ("channels", "0002_channel_subject_code_and_more")
+            )
+            MigrationExecutor(connection).migrate(migrate_to_targets)
+
+            migrated_apps = MigrationExecutor(connection).loader.project_state(
+                migrate_to_targets
+            ).apps
+            MigratedChannel = migrated_apps.get_model("channels", "Channel")
+            channels = list(
+                MigratedChannel.objects.filter(
+                    slug__in=("legacy-subject-1", "legacy-subject-2")
+                )
+            )
+            codes = {channel.subject_code for channel in channels}
+
+            self.assertEqual(len(codes), 2)
+            self.assertTrue(
+                all(code.startswith("legacy-channel-") for code in codes)
+            )
+        finally:
+            clean_executor = MigrationExecutor(connection)
+            clean_executor.loader.build_graph()
+            clean_executor.migrate(current_targets)
 
     def test_backfill_collision_with_sharp_s_and_ss_raises_clear_error(self):
         import importlib
@@ -887,7 +896,7 @@ class MigrationBackfillTests(TransactionTestCase):
         current_targets = executor.loader.graph.leaf_nodes()
 
         migrate_from_targets = [
-            t for t in current_targets if t[0] != "channels"
+            t for t in current_targets if t[0] not in ("channels", "announcements")
         ]
         migrate_from_targets.append(("channels", "0001_initial"))
         executor.migrate(migrate_from_targets)
@@ -915,7 +924,7 @@ class MigrationBackfillTests(TransactionTestCase):
         )
 
         migrate_to_targets = [
-            t for t in current_targets if t[0] != "channels"
+            t for t in current_targets if t[0] not in ("channels", "announcements")
         ]
         migrate_to_targets.append(
             ("channels", "0002_channel_subject_code_and_more")

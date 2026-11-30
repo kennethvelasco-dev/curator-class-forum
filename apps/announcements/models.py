@@ -1,1 +1,101 @@
+
 """Models for class announcements."""
+
+from django.conf import settings
+from django.core.exceptions import ValidationError
+from django.db import models
+
+from apps.channels.models import Channel, ChannelType
+
+
+class AnnouncementTag(models.TextChoices):
+    CLASS_STATUS = "class_status", "Class Status"
+    ASSIGNMENT = "assignment", "Assignment"
+    QUIZ = "quiz", "Quiz"
+    EXAM = "exam", "Exam"
+    ACTIVITY = "activity", "Activity"
+    DEADLINE = "deadline", "Deadline"
+    EVENT = "event", "Event"
+    LEARNING_MATERIAL = "learning_material", "Learning Material"
+    GENERAL = "general", "General"
+
+
+class ClassStatus(models.TextChoices):
+    HELD = "held", "Held"
+    NOT_HELD = "not_held", "Not Held"
+    RESCHEDULED = "rescheduled", "Rescheduled"
+
+
+class Announcement(models.Model):
+    server = models.ForeignKey(
+        "servers.Server",
+        on_delete=models.CASCADE,
+        related_name="announcements",
+    )
+    subject_channel = models.ForeignKey(
+        Channel,
+        on_delete=models.CASCADE,
+        related_name="announcements",
+    )
+    author = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="announcements_authored",
+    )
+    title = models.CharField(max_length=255)
+    body = models.TextField()
+    tag = models.CharField(
+        max_length=32,
+        choices=AnnouncementTag.choices,
+    )
+    class_status = models.CharField(
+        max_length=16,
+        choices=ClassStatus.choices,
+        blank=True,
+        default="",
+    )
+    event_date = models.DateField(null=True, blank=True)
+    event_time = models.TimeField(null=True, blank=True)
+    location_or_link = models.CharField(
+        max_length=500,
+        blank=True,
+        default="",
+    )
+    is_edited = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ("-created_at", "-pk")
+
+    def clean(self):
+        super().clean()
+
+        if self.subject_channel_id and self.server_id:
+            if self.subject_channel.server_id != self.server_id:
+                raise ValidationError({
+                    "subject_channel": (
+                        "The subject channel must belong to the selected server."
+                    )
+                })
+
+            if self.subject_channel.channel_type != ChannelType.SUBJECT:
+                raise ValidationError({
+                    "subject_channel": (
+                        "Announcements must be associated with a subject channel."
+                    )
+                })
+
+        if self.tag == AnnouncementTag.CLASS_STATUS and not self.class_status:
+            raise ValidationError({
+                "class_status": "Select a class status."
+            })
+
+        if self.tag != AnnouncementTag.CLASS_STATUS and self.class_status:
+            raise ValidationError({
+                "class_status": (
+                    "Class status can only be selected for Class Status announcements."
+                )
+            })
+
+    def __str__(self):
+        return self.title
