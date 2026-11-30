@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Edit Thread | Curator{% endblock %}
+{% block content %}
+<section class="subject-page">
+    <div class="card">
+        <h1>Edit Thread</h1>
+        <form method="post" class="account-form">
+            {% csrf_token %}
+            {{ form.title.label_tag }}
+            {{ form.title }}
+            {% for error in form.title.errors %}
+            <p class="form-error">{{ error }}</p>
+            {% endfor %}
+            {{ form.body.label_tag }}
+            {{ form.body }}
+            {% for error in form.body.errors %}
+            <p class="form-error">{{ error }}</p>
+            {% endfor %}
+            <button type="submit" class="button">Save Changes</button>
+            <a href="{% url 'discussions:thread_detail' thread.pk %}">Cancel</a>
+        </form>
+    </div>
+</section>
+{% endblock %}
