@@ -68,13 +68,18 @@
                 {% include "discussions/_identity.html" with identity=item.identity %}
             </p>
 
+            <p class="thread-metadata">
+                <span class="reply-count-badge">
+                    {{ item.reply_count }} repl{{ item.reply_count|pluralize:"y,ies" }}
+                </span>
+                <time datetime="{{ item.last_activity|date:'c' }}">
+                    Last activity {{ item.last_activity|date:"M d, Y - h:i A" }}
+                </time>
+            </p>
+
             <div class="thread-body">
                 {{ item.body|linebreaks }}
             </div>
-
-            <p class="thread-date">
-                {{ item.created_at|date:"M d, Y - h:i A" }}
-            </p>
         </article>
         {% empty %}
         <p class="muted">
@@ -82,6 +87,22 @@
         </p>
         {% endfor %}
     </section>
+
+    {% if page_obj.has_other_pages %}
+    <nav class="pagination" aria-label="Thread pagination">
+        {% if page_obj.has_previous %}
+        <a href="?page={{ page_obj.previous_page_number }}" rel="prev">Previous</a>
+        {% else %}
+        <span aria-disabled="true">Previous</span>
+        {% endif %}
+        <span>Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</span>
+        {% if page_obj.has_next %}
+        <a href="?page={{ page_obj.next_page_number }}" rel="next">Next</a>
+        {% else %}
+        <span aria-disabled="true">Next</span>
+        {% endif %}
+    </nav>
+    {% endif %}
 
     <a href="{% url 'accounts:dashboard' %}">
         Back to Dashboard
