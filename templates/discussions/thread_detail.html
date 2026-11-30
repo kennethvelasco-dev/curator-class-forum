@@ -16,6 +16,9 @@
             {{ thread.created_at|date:"M d, Y - h:i A" }}
             {% if thread.is_edited %}(Edited){% endif %}
         </time>
+        {% if is_thread_author %}
+        <p><a href="{% url 'discussions:edit_thread' thread.id %}">Edit thread</a></p>
+        {% endif %}
     </article>
 
     <section class="reply-section">
@@ -33,6 +36,9 @@
                     {{ item.created_at|date:"M d, Y - h:i A" }}
                     {% if item.is_edited %}(Edited){% endif %}
                 </time>
+                {% if item.is_author %}
+                <p><a href="{% url 'discussions:edit_reply' item.id %}">Edit reply</a></p>
+                {% endif %}
             </article>
             {% empty %}
             <p class="muted">No replies yet.</p>
