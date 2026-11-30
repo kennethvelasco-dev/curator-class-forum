@@ -1,9 +1,14 @@
+from unittest import mock
+from uuid import uuid4
+
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
 from django.test import TestCase
 from django.urls import reverse
 
 from apps.channels.models import Channel, ChannelType
 from apps.discussions.anonymity.models import ThreadAlias
+from apps.discussions.anonymity.service import AliasAllocationError
 from apps.discussions.models import Reply, Thread
 from apps.servers.models import (
     Membership,
@@ -65,7 +70,7 @@ class ThreadReplyWorkflowTests(TestCase):
         return user
 
     def test_member_can_submit_reply_and_count_updates(self):
-        response = self.client.post(self.url, {"body": "A helpful answer"})
+        response = self.client.post(self.url, self.reply_data("A helpful answer"))
 
         self.assertRedirects(response, self.url)
         reply = Reply.objects.get(thread=self.thread)
@@ -78,7 +83,7 @@ class ThreadReplyWorkflowTests(TestCase):
     def test_anonymous_reply_uses_thread_alias_display(self):
         response = self.client.post(
             self.url,
-            {"body": "An anonymous answer", "is_anonymous": "on"},
+            self.reply_data("An anonymous answer", anonymous=True),
         )
 
         self.assertRedirects(response, self.url)
@@ -88,6 +93,49 @@ class ThreadReplyWorkflowTests(TestCase):
         self.assertContains(page, alias.label)
         self.assertNotContains(page, "Detail Member")
         self.assertTrue(reply.is_anonymous)
+
+    def test_reply_submission_key_prevents_duplicate_retries(self):
+        data = self.reply_data("Submitted once")
+
+        first_response = self.client.post(self.url, data)
+        retry_response = self.client.post(self.url, data)
+
+        self.assertRedirects(first_response, self.url)
+        self.assertRedirects(retry_response, self.url)
+        self.assertEqual(Reply.objects.filter(thread=self.thread).count(), 1)
+
+    def test_reply_form_renders_a_hidden_submission_key(self):
+        response = self.client.get(self.url)
+
+        self.assertContains(response, 'name="submission_key"')
+        self.assertContains(response, 'type="hidden"')
+
+    def test_access_validation_failure_during_publish_returns_not_found(self):
+        with mock.patch(
+            "apps.discussions.views.publish_post",
+            side_effect=ValidationError("access revoked"),
+        ):
+            response = self.client.post(
+                self.url,
+                self.reply_data("Access revoked"),
+            )
+
+        self.assertEqual(response.status_code, 404)
+        self.assertFalse(Reply.objects.filter(body="Access revoked").exists())
+
+    def test_alias_capacity_error_is_recoverable_and_does_not_save_reply(self):
+        with mock.patch(
+            "apps.discussions.anonymity.posting.ensure_alias_for_post",
+            side_effect=AliasAllocationError("no labels"),
+        ):
+            response = self.client.post(
+                self.url,
+                self.reply_data("Anonymous attempt", anonymous=True),
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Anonymous aliases are unavailable")
+        self.assertFalse(Reply.objects.filter(body="Anonymous attempt").exists())
 
     def test_replies_are_single_level_chronological_and_hidden_by_default(self):
         Reply.objects.create(
@@ -111,6 +159,34 @@ class ThreadReplyWorkflowTests(TestCase):
         )
         self.assertEqual(len(response.context["reply_items"]), 2)
 
+    def test_large_reply_history_is_paginated_without_exposing_models(self):
+        Reply.objects.bulk_create(
+            [
+                Reply(
+                    thread=self.thread,
+                    author=self.member,
+                    body="Paginated reply {}".format(index),
+                )
+                for index in range(21)
+            ]
+        )
+
+        first_page = self.client.get(self.url)
+        second_page = self.client.get(self.url, {"replies_page": 2})
+
+        self.assertEqual(len(first_page.context["reply_items"]), 20)
+        self.assertEqual(len(second_page.context["reply_items"]), 1)
+        self.assertEqual(second_page.context["reply_count"], 21)
+        self.assertNotIn("page_obj", second_page.context)
+        self.assertTrue(
+            all(
+                isinstance(item, dict)
+                for item in second_page.context["reply_items"]
+            )
+        )
+        self.assertContains(second_page, "Page 2 of 2")
+        self.assertContains(second_page, "replies_page=1")
+
     def test_nonmember_cannot_view_or_reply(self):
         self.client.force_login(self.outsider)
 
@@ -120,3 +196,12 @@ class ThreadReplyWorkflowTests(TestCase):
         self.assertEqual(get_response.status_code, 404)
         self.assertEqual(post_response.status_code, 404)
         self.assertFalse(Reply.objects.filter(body="Unauthorized").exists())
+
+    def reply_data(self, body, anonymous=False):
+        data = {
+            "body": body,
+            "submission_key": str(uuid4()),
+        }
+        if anonymous:
+            data["is_anonymous"] = "on"
+        return data
