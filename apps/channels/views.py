@@ -307,11 +307,11 @@ def edit_subject_channel(request, server_id, channel_id):
                 )
 
                 return redirect(
-                "channels:subject",
-                server_id=server.pk,
-                channel_id=channel.pk,
+                    "channels:edit_subject",
+                    server_id=server.pk,
+                    channel_id=channel.pk,
                 )
-                
+
     else:
         form = SubjectChannelEditForm(initial=initial_data)
 
