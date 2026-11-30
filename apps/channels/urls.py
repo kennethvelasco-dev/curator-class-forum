@@ -30,7 +30,7 @@ urlpatterns = [
         name="create_subject",
     ),
     path(
-        "<int:server_id>/<int:channel_id>/new-thread/",
+        "<int:server_id>/subjects/<int:channel_id>/new-thread/",
         discussion_views.create_thread,
         name="create_thread",
     ),

@@ -1,4 +1,4 @@
-
+﻿
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
@@ -238,11 +238,11 @@ class SubjectChannelViewTests(TestCase):
         self.assertEqual(
             response.redirect_chain[-1][0],
             reverse(
-                "channels:edit_subject",
+                "channels:subject",
                 args=[self.server.pk, self.channel.pk],
             ),
         )
-        self.assertContains(response, 'value="Updated Computer Science"')
+        self.assertContains(response, "<h1>Updated Computer Science</h1>")
 
         self.channel.refresh_from_db()
         self.assertEqual(
@@ -393,11 +393,11 @@ class SubjectChannelViewTests(TestCase):
         self.assertEqual(
             response.redirect_chain[-1][0],
             reverse(
-                "channels:edit_subject",
+                "channels:subject",
                 args=[self.server.pk, self.channel.pk],
             ),
         )
-        self.assertContains(response, 'value="President Updated Computer Science"')
+        self.assertContains(response, "<h1>President Updated Computer Science</h1>")
 
         self.channel.refresh_from_db()
         self.assertEqual(self.channel.name, "President Updated Computer Science")

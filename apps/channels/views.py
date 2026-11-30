@@ -1,11 +1,18 @@
 
 """Views for class channels."""
 
+from urllib.parse import urlencode
+
 from django.contrib import messages
 from django.contrib.auth import get_user_model
+from django.core import signing
 from django.db import IntegrityError, transaction
+from django.db.models import Count, F, OuterRef, Subquery
+from django.db.models.functions import Coalesce
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
+from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_http_methods
 
@@ -15,6 +22,8 @@ from apps.channels.forms import (
     SubjectChannelForm,
 )
 from apps.channels.models import Channel, ChannelType
+from apps.discussions.anonymity.service import resolve_thread_identities
+from apps.discussions.models import Reply
 from apps.servers.models import (
     Membership,
     MembershipRole,
@@ -23,6 +32,40 @@ from apps.servers.models import (
 )
 from apps.servers.permissions import can_view_server_member_list
 from apps.servers.services.access import user_can_access_channel
+
+
+THREAD_FEED_PAGE_SIZE = 20
+THREAD_FEED_SNAPSHOT_SALT = "channels.subject_thread_feed"
+THREAD_FEED_SNAPSHOT_MAX_AGE = 24 * 60 * 60
+
+
+def _feed_snapshot(token):
+    if not token:
+        snapshot = timezone.now()
+        return snapshot, signing.dumps(
+            snapshot.isoformat(),
+            salt=THREAD_FEED_SNAPSHOT_SALT,
+        )
+
+    try:
+        value = signing.loads(
+            token,
+            salt=THREAD_FEED_SNAPSHOT_SALT,
+            max_age=THREAD_FEED_SNAPSHOT_MAX_AGE,
+        )
+    except signing.BadSignature as exc:
+        raise Http404 from exc
+
+    snapshot = parse_datetime(value) if isinstance(value, str) else None
+    if snapshot is None or timezone.is_naive(snapshot):
+        raise Http404
+    return snapshot, token
+
+
+def _feed_page_url(page_number, snapshot_token):
+    return "?{}".format(
+        urlencode({"page": page_number, "snapshot": snapshot_token})
+    )
 
 
 def _lock_channel_management_access(user, server_id):
@@ -115,9 +158,79 @@ def subject_channel(request, server_id, channel_id):
         channel,
     ):
         raise Http404
-    threads = channel.threads.select_related("author").order_by(
-        "-created_at"
+
+    page_value = request.GET.get("page", "1")
+    if not page_value.isascii() or not page_value.isdigit() or int(page_value) < 1:
+        raise Http404
+    page_number = int(page_value)
+    snapshot, snapshot_token = _feed_snapshot(request.GET.get("snapshot"))
+    latest_reply = (
+        Reply.objects.filter(
+            thread_id=OuterRef("pk"),
+            created_at__lte=snapshot,
+        )
+        .order_by("-created_at", "-pk")
     )
+    threads_query = (
+        channel.threads.filter(created_at__lte=snapshot)
+        .annotate(
+            last_activity=Coalesce(
+                Subquery(latest_reply.values("created_at")[:1]),
+                F("created_at"),
+            )
+        )
+        .order_by("-last_activity", "-pk")
+    )
+    offset = (page_number - 1) * THREAD_FEED_PAGE_SIZE
+    page_window = list(
+        threads_query[offset : offset + THREAD_FEED_PAGE_SIZE + 1]
+    )
+    if page_number > 1 and not page_window:
+        raise Http404
+
+    has_next = len(page_window) > THREAD_FEED_PAGE_SIZE
+    threads = page_window[:THREAD_FEED_PAGE_SIZE]
+    reply_counts = {}
+    if threads:
+        reply_counts = dict(
+            Reply.objects.filter(
+                thread_id__in=[thread.pk for thread in threads],
+                created_at__lte=snapshot,
+            )
+            .values("thread_id")
+            .annotate(total=Count("pk"))
+            .values_list("thread_id", "total")
+        )
+    # Only display-safe fields reach the template: no author, e-mail, or id.
+    thread_items = [
+        {
+            "id": thread.pk,
+            "title": thread.title,
+            "body": thread.body,
+            "created_at": thread.created_at,
+            "reply_count": reply_counts.get(thread.pk, 0),
+            "last_activity": thread.last_activity,
+            "identity": identity,
+        }
+        for thread, identity in zip(threads, resolve_thread_identities(threads))
+    ]
+    pagination = {
+        "number": page_number,
+        "snapshot": snapshot_token,
+        "has_other_pages": page_number > 1 or has_next,
+        "has_previous": page_number > 1,
+        "previous_url": (
+            _feed_page_url(page_number - 1, snapshot_token)
+            if page_number > 1
+            else ""
+        ),
+        "has_next": has_next,
+        "next_url": (
+            _feed_page_url(page_number + 1, snapshot_token)
+            if has_next
+            else ""
+        ),
+    }
     return render(
         request,
         "channels/subject.html",
@@ -125,7 +238,8 @@ def subject_channel(request, server_id, channel_id):
             "server": server,
             "channel": channel,
             "can_edit": can_view_server_member_list(request.user, server),
-            "threads": threads,
+            "thread_items": thread_items,
+            "pagination": pagination,
         },
     )
 
@@ -250,6 +364,7 @@ def edit_subject_channel(request, server_id, channel_id):
                     server=server,
                     channel_type=ChannelType.SUBJECT,
                 )
+
                 if channel.edit_version != form.cleaned_data["edit_version"]:
                     form.add_error(
                         None,
@@ -272,18 +387,16 @@ def edit_subject_channel(request, server_id, channel_id):
                         ]
                     )
 
-                if not form.errors:
                     messages.success(
                         request,
                         "Subject channel updated successfully.",
-                     )
-
+                    )
                     return redirect(
-                        "channels:edit_subject",
+                        "channels:subject",
                         server_id=server.pk,
                         channel_id=channel.pk,
                     )
-                
+
     else:
         form = SubjectChannelEditForm(initial=initial_data)
 

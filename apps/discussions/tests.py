@@ -44,8 +44,8 @@ class DiscussionModelTests(TestCase):
             server=self.server,
             name="General",
             slug="general",
-            subject_code="general",
             channel_type=ChannelType.SUBJECT,
+            subject_code="general",
         )
         self.default_channel = Channel.objects.create(
             server=self.server,
