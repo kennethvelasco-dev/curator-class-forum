@@ -1,3 +1,4 @@
+
 """Forms for class discussion threads."""
 
 import uuid

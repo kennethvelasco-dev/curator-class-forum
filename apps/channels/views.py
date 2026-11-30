@@ -364,6 +364,7 @@ def edit_subject_channel(request, server_id, channel_id):
                     server=server,
                     channel_type=ChannelType.SUBJECT,
                 )
+
                 if channel.edit_version != form.cleaned_data["edit_version"]:
                     form.add_error(
                         None,
@@ -386,17 +387,15 @@ def edit_subject_channel(request, server_id, channel_id):
                         ]
                     )
 
-            if not form.errors:
-                messages.success(
-                    request,
-                    "Subject channel updated successfully.",
-                )
-
-                return redirect(
-                    "channels:edit_subject",
-                    server_id=server.pk,
-                    channel_id=channel.pk,
-                )
+                    messages.success(
+                        request,
+                        "Subject channel updated successfully.",
+                    )
+                    return redirect(
+                        "channels:subject",
+                        server_id=server.pk,
+                        channel_id=channel.pk,
+                    )
 
     else:
         form = SubjectChannelEditForm(initial=initial_data)

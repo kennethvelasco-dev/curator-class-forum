@@ -34,5 +34,4 @@ urlpatterns = [
         discussion_views.create_thread,
         name="create_thread",
     ),
-
 ]
