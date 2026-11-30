@@ -61,7 +61,11 @@
 
         {% for item in thread_items %}
         <article class="thread-card">
-            <h3>{{ item.title }}</h3>
+            <h3>
+                <a href="{% url 'discussions:thread_detail' item.id %}">
+                    {{ item.title }}
+                </a>
+            </h3>
 
             <p class="thread-author">
                 Posted by:
