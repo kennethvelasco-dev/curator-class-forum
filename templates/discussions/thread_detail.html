@@ -1,0 +1,81 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block title %}{{ thread.title }} | Curator{% endblock %}
+
+{% block content %}
+<section class="subject-page">
+    <p class="eyebrow">{{ server.name }} / {{ channel.name }}</p>
+    <article class="thread-card">
+        <h1>{{ thread.title }}</h1>
+        <p class="thread-author">
+            {% include "discussions/_identity.html" with identity=thread_identity %}
+        </p>
+        <div class="thread-body">{{ thread.body|linebreaks }}</div>
+        <time datetime="{{ thread.created_at|date:'c' }}">
+            {{ thread.created_at|date:"M d, Y - h:i A" }}
+            {% if thread.is_edited %}(Edited){% endif %}
+        </time>
+    </article>
+
+    <section class="reply-section">
+        <button type="button" class="reply-toggle" aria-expanded="false" aria-controls="reply-list">
+            Show replies ({{ reply_count }})
+        </button>
+        <div id="reply-list" class="reply-list" hidden>
+            {% for item in reply_items %}
+            <article class="reply-card">
+                <p class="reply-author">
+                    {% include "discussions/_identity.html" with identity=item.identity %}
+                </p>
+                <div class="reply-body">{{ item.body|linebreaks }}</div>
+                <time datetime="{{ item.created_at|date:'c' }}">
+                    {{ item.created_at|date:"M d, Y - h:i A" }}
+                    {% if item.is_edited %}(Edited){% endif %}
+                </time>
+            </article>
+            {% empty %}
+            <p class="muted">No replies yet.</p>
+            {% endfor %}
+        </div>
+        {% if reply_pagination.has_other_pages %}
+        <nav class="pagination" aria-label="Reply pagination">
+            {% if reply_pagination.has_previous %}
+            <a href="{{ reply_pagination.previous_url }}" rel="prev">Previous</a>
+            {% else %}
+            <span aria-disabled="true">Previous</span>
+            {% endif %}
+            <span>Page {{ reply_pagination.number }} of {{ reply_pagination.num_pages }}</span>
+            {% if reply_pagination.has_next %}
+            <a href="{{ reply_pagination.next_url }}" rel="next">Next</a>
+            {% else %}
+            <span aria-disabled="true">Next</span>
+            {% endif %}
+        </nav>
+        {% endif %}
+    </section>
+
+    <section class="reply-form-section">
+        <h2>Reply</h2>
+        <form method="post" class="account-form">
+            {% csrf_token %}
+            {% for error in form.non_field_errors %}
+            <p class="form-error">{{ error }}</p>
+            {% endfor %}
+            {% for hidden in form.hidden_fields %}
+            {{ hidden }}
+            {% endfor %}
+            {{ form.body.label_tag }}
+            {{ form.body }}
+            {% for error in form.body.errors %}
+            <p class="form-error">{{ error }}</p>
+            {% endfor %}
+            <div class="form-field">
+                {% include "discussions/_anonymity_field.html" with field=form.is_anonymous %}
+            </div>
+            <button type="submit" class="button">Post Reply</button>
+        </form>
+    </section>
+</section>
+<script src="{% static 'js/discussion-replies.js' %}" defer></script>
+{% endblock %}

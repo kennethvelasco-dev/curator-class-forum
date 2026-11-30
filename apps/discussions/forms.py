@@ -1,5 +1,7 @@
 """Forms for class discussion threads."""
 
+import uuid
+
 from django import forms
 
 from apps.discussions.anonymity.forms import AnonymityFormMixin
@@ -30,5 +32,26 @@ class ThreadCreateForm(AnonymityFormMixin, forms.Form):
         error_messages={
             "required": "Please enter your question details.",
             "max_length": "The question details cannot exceed 10,000 characters.",
+        },
+    )
+
+
+class ReplyCreateForm(AnonymityFormMixin, forms.Form):
+    """Validate a single-level reply."""
+
+    submission_key = forms.UUIDField(
+        initial=uuid.uuid4,
+        widget=forms.HiddenInput,
+    )
+    body = forms.CharField(
+        label="Reply",
+        strip=True,
+        max_length=10000,
+        widget=forms.Textarea(
+            attrs={"rows": 5, "placeholder": "Write a reply..."}
+        ),
+        error_messages={
+            "required": "Please enter a reply.",
+            "max_length": "The reply cannot exceed 10,000 characters.",
         },
     )

@@ -54,6 +54,15 @@ class Reply(models.Model):
     is_edited = models.BooleanField(default=False)
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
+    submission_key = models.UUIDField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=("thread", "author", "submission_key"),
+                name="unique_reply_submission_per_author_thread",
+            ),
+        ]
 
     def save(self, *args, **kwargs):
         _ensure_author_can_access_channel(self.author, self.thread.channel)
