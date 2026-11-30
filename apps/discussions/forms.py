@@ -54,6 +54,7 @@ class ReplyCreateForm(AnonymityFormMixin, forms.Form):
 class ThreadEditForm(forms.Form):
     """Validate an authored thread update."""
 
+    revision = forms.DateTimeField(widget=forms.HiddenInput)
     title = forms.CharField(max_length=255, strip=True)
     body = forms.CharField(max_length=10000, strip=True, widget=forms.Textarea)
 
@@ -61,4 +62,5 @@ class ThreadEditForm(forms.Form):
 class ReplyEditForm(forms.Form):
     """Validate an authored reply update."""
 
+    revision = forms.DateTimeField(widget=forms.HiddenInput)
     body = forms.CharField(max_length=10000, strip=True, widget=forms.Textarea)

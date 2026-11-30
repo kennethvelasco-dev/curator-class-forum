@@ -1,6 +1,8 @@
 """Views for class discussions."""
 
+from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied
+from django.db import transaction
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.cache import never_cache
@@ -17,8 +19,33 @@ from apps.discussions.forms import (
     ThreadEditForm,
 )
 from apps.discussions.models import Reply, Thread
-from apps.servers.models import Server
+from apps.servers.models import Membership, MembershipStatus, Server
 from apps.servers.services.access import user_can_access_channel
+
+
+def _lock_edit_access(user, channel):
+    server = Server.objects.select_for_update().filter(
+        pk=channel.server_id,
+        is_active=True,
+    ).first()
+    if server is None:
+        raise Http404
+
+    account = get_user_model()._default_manager.select_for_update().filter(
+        pk=user.pk,
+        is_active=True,
+        is_email_verified=True,
+    ).first()
+    if account is None:
+        raise Http404
+
+    membership = Membership.objects.select_for_update().filter(
+        user_id=user.pk,
+        server_id=server.pk,
+        status=MembershipStatus.ACTIVE,
+    ).first()
+    if membership is None or not user_can_access_channel(user, channel):
+        raise Http404
 
 
 @never_cache
@@ -150,24 +177,65 @@ def edit_thread(request, thread_id):
         Thread.objects.select_related("channel", "channel__server"),
         pk=thread_id,
     )
-    if thread.author_id != request.user.pk:
-        raise PermissionDenied
     if not request.user.is_active or not user_can_access_channel(
         request.user,
         thread.channel,
     ):
         raise Http404
+    if thread.author_id != request.user.pk:
+        raise PermissionDenied
 
+    response_status = 200
     if request.method == "POST":
         form = ThreadEditForm(request.POST)
         if form.is_valid():
-            thread.title = form.cleaned_data["title"]
-            thread.body = form.cleaned_data["body"]
-            thread.is_edited = True
-            thread.save(update_fields=["title", "body", "is_edited", "updated_at"])
-            return redirect("discussions:thread_detail", thread_id=thread.pk)
+            with transaction.atomic():
+                _lock_edit_access(request.user, thread.channel)
+                thread = get_object_or_404(
+                    Thread.objects.select_for_update().select_related(
+                        "channel",
+                        "channel__server",
+                    ),
+                    pk=thread_id,
+                )
+                if not user_can_access_channel(
+                    request.user,
+                    thread.channel,
+                ):
+                    raise Http404
+                if thread.author_id != request.user.pk:
+                    raise PermissionDenied
+                if form.cleaned_data["revision"] != thread.updated_at:
+                    form.add_error(
+                        None,
+                        "This thread changed after the form was opened. "
+                        "Reload it before trying again.",
+                    )
+                    response_status = 409
+                else:
+                    thread.title = form.cleaned_data["title"]
+                    thread.body = form.cleaned_data["body"]
+                    thread.is_edited = True
+                    thread.save(
+                        update_fields=[
+                            "title",
+                            "body",
+                            "is_edited",
+                            "updated_at",
+                        ]
+                    )
+                    return redirect(
+                        "discussions:thread_detail",
+                        thread_id=thread.pk,
+                    )
     else:
-        form = ThreadEditForm(initial={"title": thread.title, "body": thread.body})
+        form = ThreadEditForm(
+            initial={
+                "title": thread.title,
+                "body": thread.body,
+                "revision": thread.updated_at,
+            }
+        )
 
     return render(
         request,
@@ -176,6 +244,7 @@ def edit_thread(request, thread_id):
             "thread": thread,
             "form": form,
         },
+        status=response_status,
     )
 
 
@@ -192,26 +261,56 @@ def edit_reply(request, reply_id):
         ),
         pk=reply_id,
     )
-    if reply.author_id != request.user.pk:
-        raise PermissionDenied
     if not request.user.is_active or not user_can_access_channel(
         request.user,
         reply.thread.channel,
     ):
         raise Http404
+    if reply.author_id != request.user.pk:
+        raise PermissionDenied
 
+    response_status = 200
     if request.method == "POST":
         form = ReplyEditForm(request.POST)
         if form.is_valid():
-            reply.body = form.cleaned_data["body"]
-            reply.is_edited = True
-            reply.save(update_fields=["body", "is_edited", "updated_at"])
-            return redirect(
-                "discussions:thread_detail",
-                thread_id=reply.thread_id,
-            )
+            with transaction.atomic():
+                _lock_edit_access(request.user, reply.thread.channel)
+                reply = get_object_or_404(
+                    Reply.objects.select_for_update().select_related(
+                        "thread",
+                        "thread__channel",
+                        "thread__channel__server",
+                    ),
+                    pk=reply_id,
+                )
+                if not user_can_access_channel(
+                    request.user,
+                    reply.thread.channel,
+                ):
+                    raise Http404
+                if reply.author_id != request.user.pk:
+                    raise PermissionDenied
+                if form.cleaned_data["revision"] != reply.updated_at:
+                    form.add_error(
+                        None,
+                        "This reply changed after the form was opened. "
+                        "Reload it before trying again.",
+                    )
+                    response_status = 409
+                else:
+                    reply.body = form.cleaned_data["body"]
+                    reply.is_edited = True
+                    reply.save(
+                        update_fields=["body", "is_edited", "updated_at"]
+                    )
+                    return redirect(
+                        "discussions:thread_detail",
+                        thread_id=reply.thread_id,
+                    )
     else:
-        form = ReplyEditForm(initial={"body": reply.body})
+        form = ReplyEditForm(
+            initial={"body": reply.body, "revision": reply.updated_at}
+        )
 
     return render(
         request,
@@ -221,4 +320,5 @@ def edit_reply(request, reply_id):
             "reply": reply,
             "form": form,
         },
+        status=response_status,
     )

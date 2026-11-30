@@ -6,6 +6,10 @@
         <h1>Edit Thread</h1>
         <form method="post" class="account-form">
             {% csrf_token %}
+            {% for error in form.non_field_errors %}
+            <p class="form-error">{{ error }}</p>
+            {% endfor %}
+            {{ form.revision }}
             {{ form.title.label_tag }}
             {{ form.title }}
             {% for error in form.title.errors %}
