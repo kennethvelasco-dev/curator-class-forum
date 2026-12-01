@@ -1467,9 +1467,17 @@ class CorCleanupMigrationTests(TransactionTestCase):
                 executor.migrate(current_targets)
                 executor = MigrationExecutor(connection)
 
-            executor.migrate([migrate_from])
+            migrate_from_targets = [
+                target
+                for target in current_targets
+                if target[0] not in ("servers", "announcements")
+            ]
+            migrate_from_targets.append(migrate_from)
+            executor.migrate(migrate_from_targets)
 
-            legacy_apps = executor.loader.project_state([migrate_from]).apps
+            legacy_apps = executor.loader.project_state(
+                migrate_from_targets
+            ).apps
             LegacyServer = legacy_apps.get_model("servers", "Server")
             LegacyServerRequest = legacy_apps.get_model(
                 "servers",
@@ -1508,9 +1516,13 @@ class CorCleanupMigrationTests(TransactionTestCase):
                     row = model.objects.create(**fields)
                     cases.append((model.__name__, row.pk, status, file_key))
 
-            MigrationExecutor(connection).migrate([migrate_to])
+            migrate_to_targets = [
+                target for target in current_targets if target[0] not in ("servers", "announcements")
+            ]
+            migrate_to_targets.append(migrate_to)
+            MigrationExecutor(connection).migrate(migrate_to_targets)
             migrated_apps = MigrationExecutor(connection).loader.project_state(
-                [migrate_to]
+                migrate_to_targets
             ).apps
             for model_name, request_pk, status, file_key in cases:
                 migrated_model = migrated_apps.get_model(

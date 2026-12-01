@@ -1,0 +1,64 @@
+﻿{% extends "base.html" %}
+
+{% block title %}{{ channel.name }} Announcements | Curator{% endblock %}
+
+{% block content %}
+<section class="subject-channel-page">
+    <div class="account-card subject-channel-card">
+        <p class="eyebrow">{{ server.name }}</p>
+        <h1>{{ channel.name }} Announcements</h1>
+        <p class="account-intro">
+            Subject Code: {{ channel.slug }}
+        </p>
+
+        {% if announcements %}
+            {% for announcement in announcements %}
+                <article class="announcement-card">
+                    <p class="eyebrow">
+                        {{ announcement.get_tag_display }}
+                    </p>
+
+                    <h2>{{ announcement.title }}</h2>
+
+                    <p>
+                        {{ announcement.body|linebreaksbr }}
+                    </p>
+
+                    <p>
+                        <strong>Posted by:</strong>
+                        {{ announcement.author.full_name }}
+                    </p>
+
+                    <p>
+                        <strong>Date:</strong>
+                        {{ announcement.event_date|date:"M j, Y" }}
+                    </p>
+
+                    <p>
+                        <strong>Time:</strong>
+                        {{ announcement.event_time|time:"g:i A" }}
+                    </p>
+
+                    {% if announcement.class_status %}
+                        <p>
+                            <strong>Class Status:</strong>
+                            {{ announcement.get_class_status_display }}
+                        </p>
+                    {% endif %}
+
+                    {% if announcement.location_or_link %}
+                        <p>
+                            <strong>Location or Link:</strong>
+                            {{ announcement.location_or_link }}
+                        </p>
+                    {% endif %}
+                </article>
+            {% endfor %}
+        {% else %}
+            <p class="account-intro">
+                No announcements have been published in this subject channel yet.
+            </p>
+        {% endif %}
+    </div>
+</section>
+{% endblock %}
