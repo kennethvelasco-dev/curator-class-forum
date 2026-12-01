@@ -1457,16 +1457,16 @@ class CorCleanupMigrationTests(TransactionTestCase):
         # Ensure all apps start at their leaf state so rolling servers back
         # never combines forwards migrations in other apps with a backwards
         # plan on servers.
-        unapplied = [
-            target
-            for target in current_targets
-            if target not in executor.loader.applied_migrations
-        ]
-        if unapplied:
-            executor.migrate(current_targets)
-
         try:
-            executor = MigrationExecutor(connection)
+            unapplied = [
+                target
+                for target in current_targets
+                if target not in executor.loader.applied_migrations
+            ]
+            if unapplied:
+                executor.migrate(current_targets)
+                executor = MigrationExecutor(connection)
+
             executor.migrate([migrate_from])
 
             legacy_apps = executor.loader.project_state([migrate_from]).apps

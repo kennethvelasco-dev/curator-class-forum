@@ -714,6 +714,7 @@ class MigrationBackfillTests(TransactionTestCase):
         unapplied = [t for t in current_targets if t not in executor.loader.applied_migrations]
         if unapplied:
             executor.migrate(current_targets)
+            executor = MigrationExecutor(connection)
 
         migrate_from_targets = [
             t for t in current_targets if t[0] != "channels"
@@ -790,6 +791,7 @@ class MigrationBackfillTests(TransactionTestCase):
         unapplied = [t for t in current_targets if t not in executor.loader.applied_migrations]
         if unapplied:
             executor.migrate(current_targets)
+            executor = MigrationExecutor(connection)
 
         migrate_from_targets = [
             t for t in current_targets if t[0] != "channels"
@@ -909,6 +911,7 @@ class MigrationBackfillTests(TransactionTestCase):
         unapplied = [t for t in current_targets if t not in executor.loader.applied_migrations]
         if unapplied:
             executor.migrate(current_targets)
+            executor = MigrationExecutor(connection)
 
         migrate_from_targets = [
             t for t in current_targets if t[0] != "channels"
@@ -1013,6 +1016,7 @@ class MigrationBackfillTests(TransactionTestCase):
         unapplied = [t for t in current_targets if t not in executor.loader.applied_migrations]
         if unapplied:
             executor.migrate(current_targets)
+            executor = MigrationExecutor(connection)
 
         server = Server.objects.create(
             name="Reverse Merge Class", slug="reverse-merge-class"
