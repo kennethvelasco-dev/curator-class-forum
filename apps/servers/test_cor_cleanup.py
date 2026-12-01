@@ -1454,6 +1454,9 @@ class CorCleanupMigrationTests(TransactionTestCase):
         executor = MigrationExecutor(connection)
         current_targets = list(executor.loader.graph.leaf_nodes())
 
+        # Ensure all apps start at their leaf state so rolling servers back
+        # never combines forwards migrations in other apps with a backwards
+        # plan on servers.
         try:
             unapplied = [
                 target
