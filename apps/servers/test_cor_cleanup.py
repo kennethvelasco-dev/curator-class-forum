@@ -1452,17 +1452,24 @@ class CorCleanupMigrationTests(TransactionTestCase):
         migrate_from = ("servers", "0001_initial")
         migrate_to = ("servers", "0002_cor_cleanup_lifecycle")
         executor = MigrationExecutor(connection)
-        current_targets = executor.loader.graph.leaf_nodes()
-        migrate_from_targets = [
-            target for target in current_targets if target[0] != "servers"
-        ]
-        migrate_from_targets.append(migrate_from)
-        executor.migrate(migrate_from_targets)
+        current_targets = list(executor.loader.graph.leaf_nodes())
 
+        # Ensure all apps start at their leaf state so rolling servers back
+        # never combines forwards migrations in other apps with a backwards
+        # plan on servers.
         try:
-            legacy_apps = executor.loader.project_state(
-                migrate_from_targets
-            ).apps
+            unapplied = [
+                target
+                for target in current_targets
+                if target not in executor.loader.applied_migrations
+            ]
+            if unapplied:
+                executor.migrate(current_targets)
+                executor = MigrationExecutor(connection)
+
+            executor.migrate([migrate_from])
+
+            legacy_apps = executor.loader.project_state([migrate_from]).apps
             LegacyServer = legacy_apps.get_model("servers", "Server")
             LegacyServerRequest = legacy_apps.get_model(
                 "servers",
@@ -1501,13 +1508,9 @@ class CorCleanupMigrationTests(TransactionTestCase):
                     row = model.objects.create(**fields)
                     cases.append((model.__name__, row.pk, status, file_key))
 
-            migrate_to_targets = [
-                target for target in current_targets if target[0] != "servers"
-            ]
-            migrate_to_targets.append(migrate_to)
-            MigrationExecutor(connection).migrate(migrate_to_targets)
+            MigrationExecutor(connection).migrate([migrate_to])
             migrated_apps = MigrationExecutor(connection).loader.project_state(
-                migrate_to_targets
+                [migrate_to]
             ).apps
             for model_name, request_pk, status, file_key in cases:
                 migrated_model = migrated_apps.get_model(
@@ -1530,4 +1533,6 @@ class CorCleanupMigrationTests(TransactionTestCase):
                 self.assertEqual(migrated.cor_cleanup_attempts, 0)
                 self.assertIsNone(migrated.cor_cleanup_last_attempt_at)
         finally:
-            MigrationExecutor(connection).migrate(current_targets)
+            clean_executor = MigrationExecutor(connection)
+            clean_executor.loader.build_graph()
+            clean_executor.migrate(current_targets)
