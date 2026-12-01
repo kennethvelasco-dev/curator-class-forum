@@ -19,6 +19,7 @@ from apps.servers.storage import (
     CorDeletionError,
     CorDeletionResult,
     PrivateCorStorage,
+    SupabaseCorStorage,
     _filesystem_is_case_sensitive,
     _paths_overlap,
     delete_cor,
@@ -575,6 +576,69 @@ class PrivateCorStorageTests(SimpleTestCase):
         unlink.assert_called_once_with(
             Path("root") / ".cor-case-sensitivity-aBc"
         )
+
+@override_settings(
+    PRIVATE_COR_STORAGE_BACKEND="supabase_s3",
+    SUPABASE_COR_BUCKET="test-cor-bucket",
+    SUPABASE_S3_ENDPOINT="https://example.supabase.co/storage/v1/s3",
+    SUPABASE_S3_REGION="ap-southeast-1",
+    SUPABASE_S3_ACCESS_KEY_ID="test-access-key",
+    SUPABASE_S3_SECRET_ACCESS_KEY="test-secret-key",
+)
+class SupabaseCorStorageTests(SimpleTestCase):
+    def test_storage_uses_supabase_configuration(self):
+        storage = SupabaseCorStorage()
+
+        self.assertEqual(storage.bucket_name, "test-cor-bucket")
+        self.assertEqual(
+            storage.endpoint_url,
+            "https://example.supabase.co/storage/v1/s3",
+        )
+        self.assertEqual(storage.region_name, "ap-southeast-1")
+        self.assertEqual(storage.access_key, "test-access-key")
+        self.assertEqual(storage.secret_key, "test-secret-key")
+
+    def test_storage_uses_private_s3_configuration(self):
+        storage = SupabaseCorStorage()
+
+        self.assertIsNone(storage.default_acl)
+        self.assertFalse(storage.file_overwrite)
+        self.assertIsNone(storage.custom_domain)
+        self.assertEqual(storage.signature_version, "s3v4")
+        self.assertEqual(storage.addressing_style, "path")
+
+        self.assertEqual(
+            storage.object_parameters["ContentType"],
+            "application/pdf",
+        )
+        self.assertEqual(
+            storage.object_parameters["CacheControl"],
+            "private, no-store",
+        )
+
+    def test_public_and_signed_urls_are_prohibited(self):
+        storage = SupabaseCorStorage()
+
+        with self.assertRaisesRegex(ValueError, "do not have public"):
+            storage.url("test-document.pdf")
+
+    def test_generated_names_use_uuids_and_preserve_extension(self):
+        storage = SupabaseCorStorage()
+
+        with patch.object(storage, "exists", return_value=False):
+            generated_name = storage.get_available_name(
+                "student-document.PDF"
+            )
+
+        self.assertRegex(
+            generated_name,
+            r"^[0-9a-f]{32}\.pdf$",
+        )
+
+    def test_storage_selector_returns_supabase_backend(self):
+        storage = get_cor_storage()
+
+        self.assertIsInstance(storage, SupabaseCorStorage)
 
 
 class CorDeletionTests(SimpleTestCase):

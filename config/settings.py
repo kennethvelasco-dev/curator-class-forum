@@ -66,7 +66,50 @@ else:
 if not private_cor_storage_root.is_absolute():
     private_cor_storage_root = BASE_DIR / private_cor_storage_root
 PRIVATE_COR_STORAGE_ROOT = private_cor_storage_root.resolve()
+# Private CoR storage backend
+PRIVATE_COR_STORAGE_BACKEND = os.getenv(
+    "PRIVATE_COR_STORAGE_BACKEND",
+    "filesystem",
+).strip().lower()
 
+if PRIVATE_COR_STORAGE_BACKEND not in {"filesystem", "supabase_s3"}:
+    raise ImproperlyConfigured(
+        "PRIVATE_COR_STORAGE_BACKEND must be either "
+        "'filesystem' or 'supabase_s3'."
+    )
+
+SUPABASE_COR_BUCKET = os.getenv("SUPABASE_COR_BUCKET", "").strip()
+SUPABASE_S3_ENDPOINT = os.getenv("SUPABASE_S3_ENDPOINT", "").strip()
+SUPABASE_S3_REGION = os.getenv("SUPABASE_S3_REGION", "").strip()
+SUPABASE_S3_ACCESS_KEY_ID = os.getenv(
+    "SUPABASE_S3_ACCESS_KEY_ID",
+    "",
+).strip()
+SUPABASE_S3_SECRET_ACCESS_KEY = os.getenv(
+    "SUPABASE_S3_SECRET_ACCESS_KEY",
+    "",
+).strip()
+
+if PRIVATE_COR_STORAGE_BACKEND == "supabase_s3":
+    required_supabase_storage_settings = {
+        "SUPABASE_COR_BUCKET": SUPABASE_COR_BUCKET,
+        "SUPABASE_S3_ENDPOINT": SUPABASE_S3_ENDPOINT,
+        "SUPABASE_S3_REGION": SUPABASE_S3_REGION,
+        "SUPABASE_S3_ACCESS_KEY_ID": SUPABASE_S3_ACCESS_KEY_ID,
+        "SUPABASE_S3_SECRET_ACCESS_KEY": SUPABASE_S3_SECRET_ACCESS_KEY,
+    }
+
+    missing_supabase_storage_settings = [
+        name
+        for name, value in required_supabase_storage_settings.items()
+        if not value
+    ]
+
+    if missing_supabase_storage_settings:
+        raise ImproperlyConfigured(
+            "Supabase CoR storage requires: "
+            + ", ".join(missing_supabase_storage_settings)
+        )
 
 # Application definition
 

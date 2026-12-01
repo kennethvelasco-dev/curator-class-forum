@@ -11,7 +11,7 @@ from pathlib import Path
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured, SuspiciousFileOperation
 from django.core.files.storage import FileSystemStorage
-
+from storages.backends.s3 import S3Storage
 
 logger = logging.getLogger(__name__)
 
@@ -170,9 +170,61 @@ class PrivateCorStorage(FileSystemStorage):
         raise ValueError("Private CoR files do not have public URLs.")
 
 
+class SupabaseCorStorage(S3Storage):
+    """
+    Private Supabase S3 storage for Certificates of Registration.
+
+    Files are accessed through authorized server-side views.
+    Public and signed URLs are deliberately disabled.
+    """
+
+    def __init__(self):
+        super().__init__(
+            bucket_name=settings.SUPABASE_COR_BUCKET,
+            access_key=settings.SUPABASE_S3_ACCESS_KEY_ID,
+            secret_key=settings.SUPABASE_S3_SECRET_ACCESS_KEY,
+            endpoint_url=settings.SUPABASE_S3_ENDPOINT,
+            region_name=settings.SUPABASE_S3_REGION,
+            signature_version="s3v4",
+            addressing_style="path",
+            default_acl=None,
+            file_overwrite=False,
+            querystring_auth=True,
+            custom_domain=None,
+            location="",
+            object_parameters={
+                "ContentType": "application/pdf",
+                "CacheControl": "private, no-store",
+            },
+        )
+
+    def get_available_name(self, name, max_length=None):
+        extension = Path(name).suffix.lower()
+
+        while True:
+            candidate = f"{uuid.uuid4().hex}{extension}"
+
+            if not self.exists(candidate):
+                return candidate
+
+    def url(self, name, parameters=None, expire=None, http_method=None):
+        raise ValueError(
+            "Private CoR files do not have public or signed URLs."
+        )
+
+
 def get_cor_storage():
-    """Return a fresh private CoR storage backend using current settings."""
-    return PrivateCorStorage()
+    backend = settings.PRIVATE_COR_STORAGE_BACKEND
+
+    if backend == "filesystem":
+        return PrivateCorStorage()
+
+    if backend == "supabase_s3":
+        return SupabaseCorStorage()
+
+    raise ImproperlyConfigured(
+        f"Unsupported private CoR storage backend: {backend}"
+    )
 
 
 def delete_cor(file_name, *, storage=None):
