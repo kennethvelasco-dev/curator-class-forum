@@ -710,56 +710,68 @@ class MigrationBackfillTests(TransactionTestCase):
         from django.db.migrations.executor import MigrationExecutor
 
         executor = MigrationExecutor(connection)
-        current_targets = executor.loader.graph.leaf_nodes()
+        current_targets = list(executor.loader.graph.leaf_nodes())
+        unapplied = [t for t in current_targets if t not in executor.loader.applied_migrations]
+        if unapplied:
+            executor.migrate(current_targets)
 
         migrate_from_targets = [
             t for t in current_targets if t[0] != "channels"
         ]
         migrate_from_targets.append(("channels", "0001_initial"))
-        executor.migrate(migrate_from_targets)
 
-        legacy_apps = executor.loader.project_state(
-            migrate_from_targets
-        ).apps
-        LegacyChannel = legacy_apps.get_model("channels", "Channel")
-        LegacyServer = legacy_apps.get_model("servers", "Server")
+        try:
+            executor.migrate(migrate_from_targets)
 
-        server = LegacyServer.objects.create(
-            name="Legacy Class", slug="legacy-class"
-        )
-        LegacyChannel.objects.create(
-            server=server,
-            name="Legacy Subject",
-            slug="legacy-subject",
-            channel_type="subject",
-        )
+            legacy_apps = executor.loader.project_state(
+                migrate_from_targets
+            ).apps
+            LegacyChannel = legacy_apps.get_model("channels", "Channel")
+            LegacyServer = legacy_apps.get_model("servers", "Server")
 
-        # Migrate through leaf (0002 + 0003). 0003 unmaps legacy normalized keys.
-        migrate_to_targets = list(current_targets)
-        MigrationExecutor(connection).migrate(migrate_to_targets)
+            server = LegacyServer.objects.create(
+                name="Legacy Class", slug="legacy-class"
+            )
+            LegacyChannel.objects.create(
+                server=server,
+                name="Legacy Subject",
+                slug="legacy-subject",
+                channel_type="subject",
+            )
 
-        migrated_apps = MigrationExecutor(connection).loader.project_state(
-            migrate_to_targets
-        ).apps
-        MigratedChannel = migrated_apps.get_model("channels", "Channel")
-        channel = MigratedChannel.objects.get(slug="legacy-subject")
-        self.assertEqual(
-            channel.subject_code, f"legacy-channel-{channel.pk}"
-        )
+            # Migrate through leaf (0002 + 0003). 0003 unmaps legacy normalized keys.
+            migrate_to_targets = list(current_targets)
+            MigrationExecutor(connection).migrate(migrate_to_targets)
 
-        # Legacy placeholders remain on subject_code but are not valid
-        # normalized subject-access keys after channels.0003.
-        self.assertIsNone(channel.subject_code_normalized)
+            migrated_apps = MigrationExecutor(connection).loader.project_state(
+                migrate_to_targets
+            ).apps
+            MigratedChannel = migrated_apps.get_model("channels", "Channel")
+            channel = MigratedChannel.objects.get(slug="legacy-subject")
+            self.assertEqual(
+                channel.subject_code, f"legacy-channel-{channel.pk}"
+            )
+
+            # Legacy placeholders remain on subject_code but are not valid
+            # normalized subject-access keys after channels.0003.
+            self.assertIsNone(channel.subject_code_normalized)
+        finally:
+            clean_executor = MigrationExecutor(connection)
+            clean_executor.loader.build_graph()
+            clean_executor.migrate(current_targets)
 
 
     def test_database_with_no_subject_rows_migrates_cleanly(self):
         from django.db import connection
         from django.db.migrations.executor import MigrationExecutor
 
-        leaf = list(MigrationExecutor(connection).loader.graph.leaf_nodes())
+        executor = MigrationExecutor(connection)
+        leaf = list(executor.loader.graph.leaf_nodes())
+        unapplied = [t for t in leaf if t not in executor.loader.applied_migrations]
+        if unapplied:
+            executor.migrate(leaf)
         from_targets = [t for t in leaf if t[0] != "channels"] + [
             ("channels", "0001_initial")
-
         ]
         try:
             MigrationExecutor(connection).migrate(from_targets)
@@ -774,58 +786,67 @@ class MigrationBackfillTests(TransactionTestCase):
         from django.db.migrations.executor import MigrationExecutor
 
         executor = MigrationExecutor(connection)
-        current_targets = executor.loader.graph.leaf_nodes()
+        current_targets = list(executor.loader.graph.leaf_nodes())
+        unapplied = [t for t in current_targets if t not in executor.loader.applied_migrations]
+        if unapplied:
+            executor.migrate(current_targets)
 
         migrate_from_targets = [
             t for t in current_targets if t[0] != "channels"
         ]
         migrate_from_targets.append(("channels", "0001_initial"))
-        executor.migrate(migrate_from_targets)
 
-        legacy_apps = executor.loader.project_state(
-            migrate_from_targets
-        ).apps
-        LegacyChannel = legacy_apps.get_model("channels", "Channel")
-        LegacyServer = legacy_apps.get_model("servers", "Server")
+        try:
+            executor.migrate(migrate_from_targets)
 
-        server = LegacyServer.objects.create(
-            name="Legacy Class", slug="legacy-class"
-        )
-        LegacyChannel.objects.create(
-            server=server,
-            name="Legacy Subject 1",
-            slug="legacy-subject-1",
-            channel_type="subject",
-        )
-        LegacyChannel.objects.create(
-            server=server,
-            name="Legacy Subject 2",
-            slug="legacy-subject-2",
-            channel_type="subject",
-        )
+            legacy_apps = executor.loader.project_state(
+                migrate_from_targets
+            ).apps
+            LegacyChannel = legacy_apps.get_model("channels", "Channel")
+            LegacyServer = legacy_apps.get_model("servers", "Server")
 
-        migrate_to_targets = [
-            t for t in current_targets if t[0] != "channels"
-        ]
-        migrate_to_targets.append(
-            ("channels", "0002_channel_subject_code_and_more")
-        )
-        MigrationExecutor(connection).migrate(migrate_to_targets)
-
-        migrated_apps = MigrationExecutor(connection).loader.project_state(
-            migrate_to_targets
-        ).apps
-        MigratedChannel = migrated_apps.get_model("channels", "Channel")
-        channels = list(
-            MigratedChannel.objects.filter(
-                slug__in=("legacy-subject-1", "legacy-subject-2")
+            server = LegacyServer.objects.create(
+                name="Legacy Class", slug="legacy-class"
             )
-        )
-        codes = {c.subject_code for c in channels}
-        self.assertEqual(len(codes), 2)
-        self.assertTrue(
-            all(c.startswith("legacy-channel-") for c in codes)
-        )
+            LegacyChannel.objects.create(
+                server=server,
+                name="Legacy Subject 1",
+                slug="legacy-subject-1",
+                channel_type="subject",
+            )
+            LegacyChannel.objects.create(
+                server=server,
+                name="Legacy Subject 2",
+                slug="legacy-subject-2",
+                channel_type="subject",
+            )
+
+            migrate_to_targets = [
+                t for t in current_targets if t[0] != "channels"
+            ]
+            migrate_to_targets.append(
+                ("channels", "0002_channel_subject_code_and_more")
+            )
+            MigrationExecutor(connection).migrate(migrate_to_targets)
+
+            migrated_apps = MigrationExecutor(connection).loader.project_state(
+                migrate_to_targets
+            ).apps
+            MigratedChannel = migrated_apps.get_model("channels", "Channel")
+            channels = list(
+                MigratedChannel.objects.filter(
+                    slug__in=("legacy-subject-1", "legacy-subject-2")
+                )
+            )
+            codes = {c.subject_code for c in channels}
+            self.assertEqual(len(codes), 2)
+            self.assertTrue(
+                all(c.startswith("legacy-channel-") for c in codes)
+            )
+        finally:
+            clean_executor = MigrationExecutor(connection)
+            clean_executor.loader.build_graph()
+            clean_executor.migrate(current_targets)
 
     def test_backfill_collision_with_sharp_s_and_ss_raises_clear_error(self):
         import importlib
@@ -884,68 +905,74 @@ class MigrationBackfillTests(TransactionTestCase):
         from django.db.migrations.executor import MigrationExecutor
 
         executor = MigrationExecutor(connection)
-        current_targets = executor.loader.graph.leaf_nodes()
+        current_targets = list(executor.loader.graph.leaf_nodes())
+        unapplied = [t for t in current_targets if t not in executor.loader.applied_migrations]
+        if unapplied:
+            executor.migrate(current_targets)
 
         migrate_from_targets = [
             t for t in current_targets if t[0] != "channels"
         ]
         migrate_from_targets.append(("channels", "0001_initial"))
-        executor.migrate(migrate_from_targets)
 
-        legacy_apps = executor.loader.project_state(
-            migrate_from_targets
-        ).apps
-        LegacyChannel = legacy_apps.get_model("channels", "Channel")
-        LegacyServer = legacy_apps.get_model("servers", "Server")
-
-        server = LegacyServer.objects.create(
-            name="Collision Class", slug="collision-class"
-        )
-        ch_beta = LegacyChannel.objects.create(
-            server=server,
-            name="German Beta",
-            slug="german-beta",
-            channel_type="subject",
-        )
-        ch_ss = LegacyChannel.objects.create(
-            server=server,
-            name="German SS",
-            slug="german-ss",
-            channel_type="subject",
-        )
-
-        migrate_to_targets = [
-            t for t in current_targets if t[0] != "channels"
-        ]
-        migrate_to_targets.append(
-            ("channels", "0002_channel_subject_code_and_more")
-        )
-
-        migrate_executor = MigrationExecutor(connection)
-        migration_mod = importlib.import_module(
-            "apps.channels.migrations.0002_channel_subject_code_and_more"
-        )
-        MigrationCollisionError = migration_mod.MigrationCollisionError
-        mig = migrate_executor.loader.get_migration(
-            "channels", "0002_channel_subject_code_and_more"
-        )
-        run_python_op = next(
-            op for op in mig.operations if hasattr(op, "code") and op.code
-        )
-        real_backfill = run_python_op.code
-
-        def backfill_with_colliding_codes(apps, schema_editor):
-            # When backfill runs during executor.migrate, Operation 0 and 1
-            # (AddField subject_code and AddField subject_code_normalized) have
-            # executed, but the unique constraint has not yet been added.
-            # Assign colliding codes ("ß" and "SS") to simulate pre-existing
-            # channels with codes that collide under Unicode case-folding.
-            Channel = apps.get_model("channels", "Channel")
-            Channel.objects.filter(pk=ch_beta.pk).update(subject_code="\u00df")
-            Channel.objects.filter(pk=ch_ss.pk).update(subject_code="SS")
-            real_backfill(apps, schema_editor)
-
+        LegacyChannel = None
+        server = None
         try:
+            executor.migrate(migrate_from_targets)
+
+            legacy_apps = executor.loader.project_state(
+                migrate_from_targets
+            ).apps
+            LegacyChannel = legacy_apps.get_model("channels", "Channel")
+            LegacyServer = legacy_apps.get_model("servers", "Server")
+
+            server = LegacyServer.objects.create(
+                name="Collision Class", slug="collision-class"
+            )
+            ch_beta = LegacyChannel.objects.create(
+                server=server,
+                name="German Beta",
+                slug="german-beta",
+                channel_type="subject",
+            )
+            ch_ss = LegacyChannel.objects.create(
+                server=server,
+                name="German SS",
+                slug="german-ss",
+                channel_type="subject",
+            )
+
+            migrate_to_targets = [
+                t for t in current_targets if t[0] != "channels"
+            ]
+            migrate_to_targets.append(
+                ("channels", "0002_channel_subject_code_and_more")
+            )
+
+            migrate_executor = MigrationExecutor(connection)
+            migration_mod = importlib.import_module(
+                "apps.channels.migrations.0002_channel_subject_code_and_more"
+            )
+            MigrationCollisionError = migration_mod.MigrationCollisionError
+            mig = migrate_executor.loader.get_migration(
+                "channels", "0002_channel_subject_code_and_more"
+            )
+            run_python_op = next(
+                op for op in mig.operations if hasattr(op, "code") and op.code
+            )
+            real_backfill = run_python_op.code
+
+            def backfill_with_colliding_codes(apps, schema_editor):
+                # When backfill runs during executor.migrate, Operation 0 and 1
+                # (AddField subject_code and AddField subject_code_normalized) have
+                # executed, but the unique constraint has not yet been added.
+                # Assign colliding codes ("ß" and "SS") to simulate pre-existing
+                # channels with codes that collide under Unicode case-folding.
+                Channel = apps.get_model("channels", "Channel")
+                Channel.objects.filter(pk=ch_beta.pk).update(subject_code="\u00df")
+                Channel.objects.filter(pk=ch_ss.pk).update(subject_code="SS")
+                real_backfill(apps, schema_editor)
+
             with patch.object(
                 run_python_op,
                 "code",
@@ -961,13 +988,108 @@ class MigrationBackfillTests(TransactionTestCase):
             self.assertIn("SS", err_msg)
             self.assertIn("ss", err_msg)
         finally:
-            # Restore migration state safely.
-            clean_executor = MigrationExecutor(connection)
-            clean_executor.loader.build_graph()
-            clean_executor.migrate(migrate_from_targets)
-            LegacyChannel.objects.filter(server=server).delete()
+            # Restore migration state safely even if rollback or record
+            # cleanup fails.
+            try:
+                if server is not None and LegacyChannel is not None:
+                    clean_executor = MigrationExecutor(connection)
+                    clean_executor.loader.build_graph()
+                    clean_executor.migrate(migrate_from_targets)
+                    LegacyChannel.objects.filter(server=server).delete()
+                    server.delete()
+            finally:
+                restore_executor = MigrationExecutor(connection)
+                restore_executor.loader.build_graph()
+                restore_executor.migrate(current_targets)
+
+    def test_reverse_0003_unmap_legacy_queries_only_subject_columns(self):
+        import importlib
+        from django.db import connection
+        from django.db.migrations.executor import MigrationExecutor
+        from django.test.utils import CaptureQueriesContext
+
+        executor = MigrationExecutor(connection)
+        current_targets = list(executor.loader.graph.leaf_nodes())
+        unapplied = [t for t in current_targets if t not in executor.loader.applied_migrations]
+        if unapplied:
+            executor.migrate(current_targets)
+
+        server = Server.objects.create(
+            name="Reverse Merge Class", slug="reverse-merge-class"
+        )
+        Channel.objects.bulk_create([
+            Channel(
+                server=server,
+                name="Legacy Subject",
+                slug="legacy-reverse-subject",
+                channel_type=ChannelType.SUBJECT,
+                subject_code="legacy-channel-999",
+                subject_code_normalized=None,
+            )
+        ])
+
+        migration_mod = importlib.import_module(
+            "apps.channels.migrations.0003_channel_subject_code_stricter_and_unmap_legacy"
+        )
+
+        # Build the historical state that includes parallel branch fields
+        # (office_hours, professor_email, professor_name, edit_version) just
+        # as Django's backwards migration executor does after 0005_merge.
+        target_state = executor.loader.project_state(
+            [("channels", "0003_channel_subject_code_stricter_and_unmap_legacy"), ("channels", "0004_channel_edit_version")]
+        )
+        forbidden_columns = (
+            "office_hours",
+            "professor_email",
+            "professor_name",
+            "edit_version",
+        )
+
+        try:
+            with connection.schema_editor() as schema_editor:
+                with CaptureQueriesContext(connection) as reverse_queries:
+                    migration_mod.restore_legacy_channel_normalized_keys(
+                        target_state.apps, schema_editor
+                    )
+
+            channel = Channel.objects.get(slug="legacy-reverse-subject")
+            self.assertEqual(channel.subject_code_normalized, "legacy-channel-999")
+            reverse_channel_sql = [
+                q["sql"]
+                for q in reverse_queries
+                if 'FROM "channels_channel"' in q["sql"]
+                or 'UPDATE "channels_channel"' in q["sql"]
+                or "FROM `channels_channel`" in q["sql"]
+                or "UPDATE `channels_channel`" in q["sql"]
+            ]
+            self.assertTrue(reverse_channel_sql)
+            for sql in reverse_channel_sql:
+                for col in forbidden_columns:
+                    self.assertNotIn(col, sql)
+
+            with connection.schema_editor() as schema_editor:
+                with CaptureQueriesContext(connection) as forward_queries:
+                    migration_mod.unmap_legacy_channel_normalized_keys(
+                        target_state.apps, schema_editor
+                    )
+
+            channel.refresh_from_db()
+            self.assertIsNone(channel.subject_code_normalized)
+            forward_channel_sql = [
+                q["sql"]
+                for q in forward_queries
+                if 'FROM "channels_channel"' in q["sql"]
+                or 'UPDATE "channels_channel"' in q["sql"]
+                or "FROM `channels_channel`" in q["sql"]
+                or "UPDATE `channels_channel`" in q["sql"]
+            ]
+            self.assertTrue(forward_channel_sql)
+            for sql in forward_channel_sql:
+                for col in forbidden_columns:
+                    self.assertNotIn(col, sql)
+        finally:
+            Channel.objects.filter(server=server).delete()
             server.delete()
-            MigrationExecutor(connection).migrate(current_targets)
 
     def test_backfill_preserves_unicode_expanded_codes(self):
         import importlib
