@@ -36,22 +36,15 @@ def unmap_legacy_channel_normalized_keys(apps, schema_editor):
 
     Channel = apps.get_model("channels", "Channel")
     db_alias = schema_editor.connection.alias
-    prefix = LEGACY_SUBJECT_CODE_PREFIX.casefold()
-    # Select only subject-code columns: after a branch merge (0005), reverse/mixed
-    # migration plans may include fields from parallel branches (e.g. office_hours)
-    # in the historical model state whose DB columns are not present here.
-    rows = list(
-        Channel.objects.using(db_alias)
-        .filter(channel_type="subject")
-        .values_list("pk", "subject_code", "subject_code_normalized")
-    )
-    for channel_pk, subject_code, normalized in rows:
-        code = subject_code or ""
-        if isinstance(code, str) and code.casefold().startswith(prefix):
-            if normalized is not None:
-                Channel.objects.using(db_alias).filter(pk=channel_pk).update(
-                    subject_code_normalized=None
-                )
+    # Conditional queryset UPDATE: null subject_code_normalized only for
+    # SUBJECT channels whose subject_code carries the reserved legacy prefix
+    # and whose normalized key is still populated. A single SQL statement
+    # replaces per-row Python iteration and updates.
+    Channel.objects.using(db_alias).filter(
+        channel_type="subject",
+        subject_code__istartswith=LEGACY_SUBJECT_CODE_PREFIX,
+        subject_code_normalized__isnull=False,
+    ).update(subject_code_normalized=None)
 
 
 def restore_legacy_channel_normalized_keys(apps, schema_editor):
@@ -63,20 +56,21 @@ def restore_legacy_channel_normalized_keys(apps, schema_editor):
     Channel = apps.get_model("channels", "Channel")
     db_alias = schema_editor.connection.alias
     prefix = LEGACY_SUBJECT_CODE_PREFIX.casefold()
-    # Select only subject-code columns so unapplying after parallel branch
-    # migrations (e.g. 0002_channel_office_hours / 0004_channel_edit_version)
-    # never queries dropped columns on PostgreSQL.
-    rows = list(
-        Channel.objects.using(db_alias)
-        .filter(channel_type="subject")
-        .values_list("pk", "subject_code")
-    )
+    # Bounded iteration over subject-channel rows carrying the legacy prefix.
+    # The update re-checks subject_code (stale-value protection) so a row whose
+    # code changed after being read is not rewritten with a stale normalized key.
+    rows = Channel.objects.using(db_alias).filter(
+        channel_type="subject",
+        subject_code__istartswith=LEGACY_SUBJECT_CODE_PREFIX,
+    ).values_list("pk", "subject_code").iterator(chunk_size=500)
     for channel_pk, subject_code in rows:
         code = subject_code or ""
         if isinstance(code, str) and code.casefold().startswith(prefix):
-            Channel.objects.using(db_alias).filter(pk=channel_pk).update(
-                subject_code_normalized=code.casefold()
-            )
+            Channel.objects.using(db_alias).filter(
+                pk=channel_pk,
+                channel_type="subject",
+                subject_code=subject_code,
+            ).update(subject_code_normalized=code.casefold())
 
 
 class Migration(migrations.Migration):
