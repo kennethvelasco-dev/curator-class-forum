@@ -1452,14 +1452,26 @@ class CorCleanupMigrationTests(TransactionTestCase):
         migrate_from = ("servers", "0001_initial")
         migrate_to = ("servers", "0002_cor_cleanup_lifecycle")
         executor = MigrationExecutor(connection)
-        current_targets = executor.loader.graph.leaf_nodes()
-        migrate_from_targets = [
-            target for target in current_targets if target[0] not in ("servers", "announcements")
-        ]
-        migrate_from_targets.append(migrate_from)
-        executor.migrate(migrate_from_targets)
+        current_targets = list(executor.loader.graph.leaf_nodes())
 
         try:
+            unapplied = [
+                target
+                for target in current_targets
+                if target not in executor.loader.applied_migrations
+            ]
+            if unapplied:
+                executor.migrate(current_targets)
+                executor = MigrationExecutor(connection)
+
+            migrate_from_targets = [
+                target
+                for target in current_targets
+                if target[0] not in ("servers", "announcements")
+            ]
+            migrate_from_targets.append(migrate_from)
+            executor.migrate(migrate_from_targets)
+
             legacy_apps = executor.loader.project_state(
                 migrate_from_targets
             ).apps
@@ -1530,4 +1542,6 @@ class CorCleanupMigrationTests(TransactionTestCase):
                 self.assertEqual(migrated.cor_cleanup_attempts, 0)
                 self.assertIsNone(migrated.cor_cleanup_last_attempt_at)
         finally:
-            MigrationExecutor(connection).migrate(current_targets)
+            clean_executor = MigrationExecutor(connection)
+            clean_executor.loader.build_graph()
+            clean_executor.migrate(current_targets)
