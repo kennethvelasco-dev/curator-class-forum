@@ -1,5 +1,6 @@
+﻿"""Models for class announcements."""
 
-"""Models for class announcements."""
+import uuid
 
 from django.conf import settings
 from django.core.exceptions import ValidationError
@@ -27,11 +28,6 @@ class ClassStatus(models.TextChoices):
 
 
 class Announcement(models.Model):
-    server = models.ForeignKey(
-        "servers.Server",
-        on_delete=models.CASCADE,
-        related_name="announcements",
-    )
     subject_channel = models.ForeignKey(
         Channel,
         on_delete=models.CASCADE,
@@ -41,6 +37,11 @@ class Announcement(models.Model):
         settings.AUTH_USER_MODEL,
         on_delete=models.PROTECT,
         related_name="announcements_authored",
+    )
+    submission_id = models.UUIDField(
+        default=uuid.uuid4,
+        unique=True,
+        editable=False,
     )
     title = models.CharField(max_length=255)
     body = models.TextField()
@@ -54,8 +55,8 @@ class Announcement(models.Model):
         blank=True,
         default="",
     )
-    event_date = models.DateField(null=True, blank=True)
-    event_time = models.TimeField(null=True, blank=True)
+    event_date = models.DateField()
+    event_time = models.TimeField()
     location_or_link = models.CharField(
         max_length=500,
         blank=True,
@@ -66,18 +67,34 @@ class Announcement(models.Model):
 
     class Meta:
         ordering = ("-created_at", "-pk")
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(tag__in=AnnouncementTag.values),
+                name="announcements_tag_valid",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(class_status__in=("", *ClassStatus.values)),
+                name="announcements_class_status_valid",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(
+                        tag=AnnouncementTag.CLASS_STATUS,
+                        class_status__in=ClassStatus.values,
+                    )
+                    | (
+                        ~models.Q(tag=AnnouncementTag.CLASS_STATUS)
+                        & models.Q(class_status="")
+                    )
+                ),
+                name="announcements_class_status_matches_tag",
+            ),
+        ]
 
     def clean(self):
         super().clean()
 
-        if self.subject_channel_id and self.server_id:
-            if self.subject_channel.server_id != self.server_id:
-                raise ValidationError({
-                    "subject_channel": (
-                        "The subject channel must belong to the selected server."
-                    )
-                })
-
+        if self.subject_channel_id:
             if self.subject_channel.channel_type != ChannelType.SUBJECT:
                 raise ValidationError({
                     "subject_channel": (

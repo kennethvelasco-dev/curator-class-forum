@@ -1,14 +1,21 @@
-
+﻿
 """Forms for class announcements."""
+
+import uuid
 
 from django import forms
 
-from apps.channels.models import Channel, ChannelType
 from apps.announcements.models import Announcement, AnnouncementTag
+from apps.channels.models import Channel, ChannelType
 
 
 class AnnouncementForm(forms.ModelForm):
     """Unified form for publishing announcements."""
+
+    submission_id = forms.UUIDField(
+        widget=forms.HiddenInput,
+        initial=uuid.uuid4,
+    )
 
     subject_channel = forms.ModelChoiceField(
         queryset=Channel.objects.none(),
@@ -40,10 +47,12 @@ class AnnouncementForm(forms.ModelForm):
         super().__init__(*args, **kwargs)
 
         if server is not None:
-            self.fields["subject_channel"].queryset = Channel.objects.filter(
-                server=server,
-                channel_type=ChannelType.SUBJECT,
-            ).order_by("name")
+            self.fields["subject_channel"].queryset = (
+                Channel.objects.filter(
+                    server=server,
+                    channel_type=ChannelType.SUBJECT,
+                ).order_by("name")
+            )
 
     def clean(self):
         cleaned_data = super().clean()
@@ -58,7 +67,7 @@ class AnnouncementForm(forms.ModelForm):
             )
 
         if not event_time:
-             self.add_error(
+            self.add_error(
                 "event_time",
                 "An announcement time is required.",
             )

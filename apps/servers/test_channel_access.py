@@ -1,4 +1,4 @@
-"""Channel access control policy tests (Issue #30: FR-016, US-05, BR-01).
+﻿"""Channel access control policy tests (Issue #30: FR-016, US-05, BR-01).
 
 Covers the role-aware, server-scoped access policy in
 apps.servers.services.access plus the Channel.subject_code database
@@ -713,43 +713,50 @@ class MigrationBackfillTests(TransactionTestCase):
         current_targets = executor.loader.graph.leaf_nodes()
 
         migrate_from_targets = [
-            t for t in current_targets if t[0] not in ("channels", "announcements")
+            target
+            for target in current_targets
+            if target[0] not in ("channels", "announcements")
         ]
         migrate_from_targets.append(("channels", "0001_initial"))
-        executor.migrate(migrate_from_targets)
 
-        legacy_apps = executor.loader.project_state(
-            migrate_from_targets
-        ).apps
-        LegacyChannel = legacy_apps.get_model("channels", "Channel")
-        LegacyServer = legacy_apps.get_model("servers", "Server")
+        try:
+            executor.migrate(migrate_from_targets)
 
-        server = LegacyServer.objects.create(
-            name="Legacy Class", slug="legacy-class"
-        )
-        LegacyChannel.objects.create(
-            server=server,
-            name="Legacy Subject",
-            slug="legacy-subject",
-            channel_type="subject",
-        )
+            legacy_apps = executor.loader.project_state(
+                migrate_from_targets
+            ).apps
+            LegacyChannel = legacy_apps.get_model("channels", "Channel")
+            LegacyServer = legacy_apps.get_model("servers", "Server")
 
-        # Migrate through leaf (0002 + 0003). 0003 unmaps legacy normalized keys.
-        migrate_to_targets = list(current_targets)
-        MigrationExecutor(connection).migrate(migrate_to_targets)
+            server = LegacyServer.objects.create(
+                name="Legacy Class",
+                slug="legacy-class",
+            )
+            LegacyChannel.objects.create(
+                server=server,
+                name="Legacy Subject",
+                slug="legacy-subject",
+                channel_type="subject",
+            )
 
-        migrated_apps = MigrationExecutor(connection).loader.project_state(
-            migrate_to_targets
-        ).apps
-        MigratedChannel = migrated_apps.get_model("channels", "Channel")
-        channel = MigratedChannel.objects.get(slug="legacy-subject")
-        self.assertEqual(
-            channel.subject_code, f"legacy-channel-{channel.pk}"
-        )
+            executor = MigrationExecutor(connection)
+            executor.migrate(current_targets)
 
-        # Legacy placeholders remain on subject_code but are not valid
-        # normalized subject-access keys after channels.0003.
-        self.assertIsNone(channel.subject_code_normalized)
+            migrated_apps = MigrationExecutor(connection).loader.project_state(
+                current_targets
+            ).apps
+            MigratedChannel = migrated_apps.get_model("channels", "Channel")
+            channel = MigratedChannel.objects.get(slug="legacy-subject")
+
+            self.assertEqual(
+                channel.subject_code,
+                f"legacy-channel-{channel.pk}",
+            )
+            self.assertIsNone(channel.subject_code_normalized)
+        finally:
+            cleanup_executor = MigrationExecutor(connection)
+            cleanup_executor.loader.build_graph()
+            cleanup_executor.migrate(current_targets)
 
 
     def test_database_with_no_subject_rows_migrates_cleanly(self):
@@ -757,10 +764,9 @@ class MigrationBackfillTests(TransactionTestCase):
         from django.db.migrations.executor import MigrationExecutor
 
         leaf = list(MigrationExecutor(connection).loader.graph.leaf_nodes())
-        from_targets = [t for t in leaf if t[0] != "channels"] + [
-            ("channels", "0001_initial")
-
-        ]
+        from_targets = [
+            t for t in leaf if t[0] not in ("channels", "announcements")
+        ] + [("channels", "0001_initial")]
         try:
             MigrationExecutor(connection).migrate(from_targets)
             MigrationExecutor(connection).migrate(leaf)
