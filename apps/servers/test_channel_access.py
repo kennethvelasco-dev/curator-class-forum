@@ -1,4 +1,4 @@
-﻿"""Channel access control policy tests (Issue #30: FR-016, US-05, BR-01).
+"""Channel access control policy tests (Issue #30: FR-016, US-05, BR-01).
 
 Covers the role-aware, server-scoped access policy in
 apps.servers.services.access plus the Channel.subject_code database
@@ -711,19 +711,15 @@ class MigrationBackfillTests(TransactionTestCase):
 
         executor = MigrationExecutor(connection)
         current_targets = list(executor.loader.graph.leaf_nodes())
-        unapplied = [
-            target
-            for target in current_targets
-            if target not in executor.loader.applied_migrations
-        ]
+        unapplied = [t for t in current_targets if t not in executor.loader.applied_migrations]
         if unapplied:
             executor.migrate(current_targets)
             executor = MigrationExecutor(connection)
 
         migrate_from_targets = [
-            target
-            for target in current_targets
-            if target[0] not in ("channels", "announcements")
+            t
+            for t in current_targets
+            if t[0] not in ("channels", "announcements")
         ]
         migrate_from_targets.append(("channels", "0001_initial"))
 
@@ -737,8 +733,7 @@ class MigrationBackfillTests(TransactionTestCase):
             LegacyServer = legacy_apps.get_model("servers", "Server")
 
             server = LegacyServer.objects.create(
-                name="Legacy Class",
-                slug="legacy-class",
+                name="Legacy Class", slug="legacy-class"
             )
             LegacyChannel.objects.create(
                 server=server,
@@ -747,24 +742,26 @@ class MigrationBackfillTests(TransactionTestCase):
                 channel_type="subject",
             )
 
-            executor = MigrationExecutor(connection)
-            executor.migrate(current_targets)
+            # Migrate through leaf (0002 + 0003). 0003 unmaps legacy normalized keys.
+            migrate_to_targets = list(current_targets)
+            MigrationExecutor(connection).migrate(migrate_to_targets)
 
             migrated_apps = MigrationExecutor(connection).loader.project_state(
-                current_targets
+                migrate_to_targets
             ).apps
             MigratedChannel = migrated_apps.get_model("channels", "Channel")
             channel = MigratedChannel.objects.get(slug="legacy-subject")
-
             self.assertEqual(
-                channel.subject_code,
-                f"legacy-channel-{channel.pk}",
+                channel.subject_code, f"legacy-channel-{channel.pk}"
             )
+
+            # Legacy placeholders remain on subject_code but are not valid
+            # normalized subject-access keys after channels.0003.
             self.assertIsNone(channel.subject_code_normalized)
         finally:
-            cleanup_executor = MigrationExecutor(connection)
-            cleanup_executor.loader.build_graph()
-            cleanup_executor.migrate(current_targets)
+            clean_executor = MigrationExecutor(connection)
+            clean_executor.loader.build_graph()
+            clean_executor.migrate(current_targets)
 
 
     def test_database_with_no_subject_rows_migrates_cleanly(self):
@@ -773,15 +770,13 @@ class MigrationBackfillTests(TransactionTestCase):
 
         executor = MigrationExecutor(connection)
         leaf = list(executor.loader.graph.leaf_nodes())
-        unapplied = [
-            target
-            for target in leaf
-            if target not in executor.loader.applied_migrations
-        ]
+        unapplied = [t for t in leaf if t not in executor.loader.applied_migrations]
         if unapplied:
             executor.migrate(leaf)
         from_targets = [
-            t for t in leaf if t[0] not in ("channels", "announcements")
+            t
+            for t in leaf
+            if t[0] not in ("channels", "announcements")
         ] + [("channels", "0001_initial")]
         try:
             MigrationExecutor(connection).migrate(from_targets)
@@ -797,17 +792,14 @@ class MigrationBackfillTests(TransactionTestCase):
 
         executor = MigrationExecutor(connection)
         current_targets = list(executor.loader.graph.leaf_nodes())
-        unapplied = [
-            target
-            for target in current_targets
-            if target not in executor.loader.applied_migrations
-        ]
+        unapplied = [t for t in current_targets if t not in executor.loader.applied_migrations]
         if unapplied:
             executor.migrate(current_targets)
             executor = MigrationExecutor(connection)
 
         migrate_from_targets = [
-            t for t in current_targets
+            t
+            for t in current_targets
             if t[0] not in ("channels", "announcements")
         ]
         migrate_from_targets.append(("channels", "0001_initial"))
@@ -838,7 +830,8 @@ class MigrationBackfillTests(TransactionTestCase):
             )
 
             migrate_to_targets = [
-                t for t in current_targets
+                t
+                for t in current_targets
                 if t[0] not in ("channels", "announcements")
             ]
             migrate_to_targets.append(
@@ -855,11 +848,10 @@ class MigrationBackfillTests(TransactionTestCase):
                     slug__in=("legacy-subject-1", "legacy-subject-2")
                 )
             )
-            codes = {channel.subject_code for channel in channels}
-
+            codes = {c.subject_code for c in channels}
             self.assertEqual(len(codes), 2)
             self.assertTrue(
-                all(code.startswith("legacy-channel-") for code in codes)
+                all(c.startswith("legacy-channel-") for c in codes)
             )
         finally:
             clean_executor = MigrationExecutor(connection)
@@ -924,17 +916,15 @@ class MigrationBackfillTests(TransactionTestCase):
 
         executor = MigrationExecutor(connection)
         current_targets = list(executor.loader.graph.leaf_nodes())
-        unapplied = [
-            target
-            for target in current_targets
-            if target not in executor.loader.applied_migrations
-        ]
+        unapplied = [t for t in current_targets if t not in executor.loader.applied_migrations]
         if unapplied:
             executor.migrate(current_targets)
             executor = MigrationExecutor(connection)
 
         migrate_from_targets = [
-            t for t in current_targets if t[0] not in ("channels", "announcements")
+            t
+            for t in current_targets
+            if t[0] not in ("channels", "announcements")
         ]
         migrate_from_targets.append(("channels", "0001_initial"))
 
@@ -966,7 +956,8 @@ class MigrationBackfillTests(TransactionTestCase):
             )
 
             migrate_to_targets = [
-                t for t in current_targets
+                t
+                for t in current_targets
                 if t[0] not in ("channels", "announcements")
             ]
             migrate_to_targets.append(
@@ -987,10 +978,13 @@ class MigrationBackfillTests(TransactionTestCase):
             real_backfill = run_python_op.code
 
             def backfill_with_colliding_codes(apps, schema_editor):
+                # When backfill runs during executor.migrate, Operation 0 and 1
+                # (AddField subject_code and AddField subject_code_normalized) have
+                # executed, but the unique constraint has not yet been added.
+                # Assign colliding codes ("ß" and "SS") to simulate pre-existing
+                # channels with codes that collide under Unicode case-folding.
                 Channel = apps.get_model("channels", "Channel")
-                Channel.objects.filter(pk=ch_beta.pk).update(
-                    subject_code="\u00df"
-                )
+                Channel.objects.filter(pk=ch_beta.pk).update(subject_code="\u00df")
                 Channel.objects.filter(pk=ch_ss.pk).update(subject_code="SS")
                 real_backfill(apps, schema_editor)
 
@@ -1009,6 +1003,8 @@ class MigrationBackfillTests(TransactionTestCase):
             self.assertIn("SS", err_msg)
             self.assertIn("ss", err_msg)
         finally:
+            # Restore migration state safely even if rollback or record
+            # cleanup fails.
             try:
                 if server is not None and LegacyChannel is not None:
                     clean_executor = MigrationExecutor(connection)
@@ -1029,11 +1025,7 @@ class MigrationBackfillTests(TransactionTestCase):
 
         executor = MigrationExecutor(connection)
         current_targets = list(executor.loader.graph.leaf_nodes())
-        unapplied = [
-            target
-            for target in current_targets
-            if target not in executor.loader.applied_migrations
-        ]
+        unapplied = [t for t in current_targets if t not in executor.loader.applied_migrations]
         if unapplied:
             executor.migrate(current_targets)
             executor = MigrationExecutor(connection)
@@ -1053,16 +1045,15 @@ class MigrationBackfillTests(TransactionTestCase):
         ])
 
         migration_mod = importlib.import_module(
-            "apps.channels.migrations."
-            "0003_channel_subject_code_stricter_and_unmap_legacy"
+            "apps.channels.migrations.0003_channel_subject_code_stricter_and_unmap_legacy"
         )
-        target_state = executor.loader.project_state([
-            (
-                "channels",
-                "0003_channel_subject_code_stricter_and_unmap_legacy",
-            ),
-            ("channels", "0004_channel_edit_version"),
-        ])
+
+        # Build the historical state that includes parallel branch fields
+        # (office_hours, professor_email, professor_name, edit_version) just
+        # as Django's backwards migration executor does after 0005_merge.
+        target_state = executor.loader.project_state(
+            [("channels", "0003_channel_subject_code_stricter_and_unmap_legacy"), ("channels", "0004_channel_edit_version")]
+        )
         forbidden_columns = (
             "office_hours",
             "professor_email",
@@ -1078,17 +1069,14 @@ class MigrationBackfillTests(TransactionTestCase):
                     )
 
             channel = Channel.objects.get(slug="legacy-reverse-subject")
-            self.assertEqual(
-                channel.subject_code_normalized,
-                "legacy-channel-999",
-            )
+            self.assertEqual(channel.subject_code_normalized, "legacy-channel-999")
             reverse_channel_sql = [
-                query["sql"]
-                for query in reverse_queries
-                if 'FROM "channels_channel"' in query["sql"]
-                or 'UPDATE "channels_channel"' in query["sql"]
-                or "FROM `channels_channel`" in query["sql"]
-                or "UPDATE `channels_channel`" in query["sql"]
+                q["sql"]
+                for q in reverse_queries
+                if 'FROM "channels_channel"' in q["sql"]
+                or 'UPDATE "channels_channel"' in q["sql"]
+                or "FROM `channels_channel`" in q["sql"]
+                or "UPDATE `channels_channel`" in q["sql"]
             ]
             self.assertTrue(reverse_channel_sql)
             for sql in reverse_channel_sql:
@@ -1104,12 +1092,12 @@ class MigrationBackfillTests(TransactionTestCase):
             channel.refresh_from_db()
             self.assertIsNone(channel.subject_code_normalized)
             forward_channel_sql = [
-                query["sql"]
-                for query in forward_queries
-                if 'FROM "channels_channel"' in query["sql"]
-                or 'UPDATE "channels_channel"' in query["sql"]
-                or "FROM `channels_channel`" in query["sql"]
-                or "UPDATE `channels_channel`" in query["sql"]
+                q["sql"]
+                for q in forward_queries
+                if 'FROM "channels_channel"' in q["sql"]
+                or 'UPDATE "channels_channel"' in q["sql"]
+                or "FROM `channels_channel`" in q["sql"]
+                or "UPDATE `channels_channel`" in q["sql"]
             ]
             self.assertTrue(forward_channel_sql)
             for sql in forward_channel_sql:
