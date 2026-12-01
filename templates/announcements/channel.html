@@ -29,6 +29,24 @@
                         {{ announcement.author.full_name }}
                     </p>
 
+                    <p class="announcement-timestamp">
+                        <strong>Posted:</strong>
+                        <time datetime="{{ announcement.created_at|date:'c' }}">
+                            {{ announcement.created_at|date:"M j, Y, g:i A" }}
+                        </time>
+                        {% if announcement.is_edited %}
+                            <span class="announcement-edited">(Edited)</span>
+                        {% endif %}
+                    </p>
+
+                    {% if can_edit_announcements %}
+                        <p class="announcement-actions">
+                            <a href="{% url 'announcements:edit' server_id=server.pk announcement_id=announcement.pk %}">
+                                Edit
+                            </a>
+                        </p>
+                    {% endif %}
+
                     <p>
                         <strong>Date:</strong>
                         {{ announcement.event_date|date:"M j, Y" }}

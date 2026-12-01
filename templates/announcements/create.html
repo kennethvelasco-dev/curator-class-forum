@@ -1,13 +1,13 @@
 
 {% extends "base.html" %}
 
-{% block title %}Create Announcement | Curator{% endblock %}
+{% block title %}{% if is_edit %}Edit{% else %}Create{% endif %} Announcement | Curator{% endblock %}
 
 {% block content %}
 <section class="subject-channel-page">
     <div class="account-card subject-channel-card">
         <p class="eyebrow">{{ server.name }}</p>
-        <h1>Create Announcement</h1>
+        <h1>{% if is_edit %}Edit{% else %}Create{% endif %} Announcement</h1>
         <p class="account-intro">
             Share class updates, assignments, quizzes, exams, activities,
             deadlines, events, learning materials, and general announcements.
@@ -49,8 +49,13 @@
             {% endfor %}
 
             <button type="submit" class="button">
-                Publish Announcement
+                {% if is_edit %}Save Changes{% else %}Publish Announcement{% endif %}
             </button>
+            {% if is_edit %}
+                <a href="{% url 'announcements:channel' server_id=server.pk channel_id=announcement.subject_channel_id %}">
+                    Cancel
+                </a>
+            {% endif %}
         </form>
     </div>
 </section>
