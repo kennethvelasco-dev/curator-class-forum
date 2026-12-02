@@ -1,14 +1,17 @@
 ﻿
 """Tests for announcement forms and publishing permissions."""
 
+import sqlite3
 import uuid
 from html.parser import HTMLParser
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
-from django.db import IntegrityError, transaction
+from django.db import IntegrityError, OperationalError, connection, transaction
 from django.test import TestCase
 from django.urls import reverse
 
+from apps.announcements import services as announcement_services
 from apps.announcements.forms import AnnouncementForm
 from apps.announcements.models import Announcement, AnnouncementTag, ClassStatus
 from apps.channels.models import Channel, ChannelType
@@ -22,6 +25,12 @@ from apps.servers.models import (
 
 
 User = get_user_model()
+
+
+class SimulatedSQLiteError(Exception):
+    def __init__(self, error_code):
+        super().__init__("simulated SQLite database error")
+        self.sqlite_errorcode = error_code
 
 
 class AnnouncementArticleParser(HTMLParser):
@@ -587,6 +596,170 @@ class AnnouncementPublishingTests(TestCase):
         self.assertIn("event_time", response.context["form"].errors)
         announcement.refresh_from_db()
         self.assertEqual(announcement.title, original_title)
+        self.assertFalse(announcement.is_edited)
+
+    def test_invalid_edit_response_preserves_the_submitted_version_token(self):
+        announcement = self.create_published_announcement()
+        self.client.force_login(self.officer)
+        version_token = self.announcement_edit_version_token(announcement)
+
+        response = self.client.post(
+            self.announcement_edit_url(announcement),
+            self.announcement_edit_data(
+                announcement,
+                version_token=version_token,
+                event_time="",
+            ),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["version_token"], version_token)
+
+    def test_invalid_edit_retry_cannot_overwrite_a_newer_database_version(self):
+        announcement = self.create_published_announcement()
+        self.client.force_login(self.officer)
+        version_token = self.announcement_edit_version_token(announcement)
+        invalid_data = self.announcement_edit_data(
+            announcement,
+            version_token=version_token,
+            title="Stale editor draft",
+            event_time="",
+        )
+        original_is_valid = AnnouncementForm.is_valid
+
+        def validate_then_save_newer_edit(form):
+            is_valid = original_is_valid(form)
+            if not is_valid:
+                Announcement.objects.filter(pk=announcement.pk).update(
+                    title="Newer saved edit",
+                    body="Saved by another editor.",
+                    is_edited=True,
+                )
+            return is_valid
+
+        with patch.object(
+            AnnouncementForm,
+            "is_valid",
+            new=validate_then_save_newer_edit,
+        ):
+            invalid_response = self.client.post(
+                self.announcement_edit_url(announcement),
+                invalid_data,
+            )
+
+        self.assertEqual(invalid_response.status_code, 200)
+        self.assertEqual(
+            invalid_response.context["version_token"],
+            version_token,
+        )
+        persisted = Announcement.objects.get(pk=announcement.pk)
+        self.assertFalse(
+            announcement_services.is_current_announcement_version(
+                invalid_response.context["version_token"],
+                persisted,
+                self.server.pk,
+            )
+        )
+
+        retry_data = invalid_data.copy()
+        retry_data["event_time"] = "09:30"
+        retry_response = self.client.post(
+            self.announcement_edit_url(announcement),
+            retry_data,
+        )
+
+        self.assertEqual(retry_response.status_code, 200)
+        self.assertContains(retry_response, "changed after you opened it")
+        persisted.refresh_from_db()
+        self.assertEqual(persisted.title, "Newer saved edit")
+        self.assertEqual(persisted.body, "Saved by another editor.")
+        self.assertTrue(persisted.is_edited)
+
+    def test_compare_and_swap_rejects_a_concurrent_saved_version(self):
+        announcement = self.create_published_announcement()
+        stale_snapshot = Announcement.objects.get(pk=announcement.pk)
+        Announcement.objects.filter(pk=announcement.pk).update(
+            title="Winning concurrent edit",
+            is_edited=True,
+        )
+
+        updated_count = announcement_services._compare_and_swap_announcement(
+            stale_snapshot,
+            self.server.pk,
+            {
+                "title": "Losing concurrent edit",
+                "is_edited": True,
+            },
+            using="default",
+        )
+
+        self.assertEqual(updated_count, 0)
+        announcement.refresh_from_db()
+        self.assertEqual(announcement.title, "Winning concurrent edit")
+        self.assertTrue(announcement.is_edited)
+
+    def test_sqlite_lock_conflict_returns_stale_response_without_losing_winner(self):
+        if connection.vendor != "sqlite":
+            self.skipTest("SQLite-specific lock handling.")
+
+        announcement = self.create_published_announcement()
+        Announcement.objects.filter(pk=announcement.pk).update(
+            title="Winning saved edit",
+            body="The committed winning version.",
+            is_edited=True,
+        )
+        self.client.force_login(self.officer)
+        version_token = self.announcement_edit_version_token(announcement)
+        database_error = OperationalError("simulated SQLite busy")
+        database_error.__cause__ = SimulatedSQLiteError(sqlite3.SQLITE_BUSY)
+
+        with patch.object(
+            announcement_services,
+            "_compare_and_swap_announcement",
+            side_effect=database_error,
+        ):
+            response = self.client.post(
+                self.announcement_edit_url(announcement),
+                self.announcement_edit_data(
+                    announcement,
+                    version_token=version_token,
+                    title="Losing edit",
+                ),
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "changed after you opened it")
+        announcement.refresh_from_db()
+        self.assertEqual(announcement.title, "Winning saved edit")
+        self.assertEqual(announcement.body, "The committed winning version.")
+
+    def test_unrelated_sqlite_operational_error_is_not_reported_as_stale(self):
+        if connection.vendor != "sqlite":
+            self.skipTest("SQLite-specific error classification.")
+
+        announcement = self.create_published_announcement()
+        self.client.force_login(self.officer)
+        version_token = self.announcement_edit_version_token(announcement)
+        database_error = OperationalError("simulated SQLite I/O failure")
+        database_error.__cause__ = SimulatedSQLiteError(sqlite3.SQLITE_IOERR)
+
+        with patch.object(
+            announcement_services,
+            "_compare_and_swap_announcement",
+            side_effect=database_error,
+        ):
+            with self.assertRaises(OperationalError):
+                self.client.post(
+                    self.announcement_edit_url(announcement),
+                    self.announcement_edit_data(
+                        announcement,
+                        version_token=version_token,
+                        title="Should not be saved",
+                    ),
+                )
+
+        announcement.refresh_from_db()
+        self.assertEqual(announcement.title, "Published Class Update")
         self.assertFalse(announcement.is_edited)
 
     def test_stale_edit_form_cannot_overwrite_a_newer_edit(self):
