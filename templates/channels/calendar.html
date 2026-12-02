@@ -9,6 +9,7 @@
         <h1>Class Calendar</h1>
         <p class="account-intro">Read-only schedule from class announcements.</p>
         <p><a href="{% url 'announcements:feed' server.pk %}">Back to Announcements</a></p>
+        <p><a href="{{ calendar_index_url }}">Choose another class calendar</a></p>
     </header>
 
     <nav class="calendar-navigation" aria-label="Calendar navigation">

@@ -13,6 +13,7 @@ from django.db.models import Count, F, OuterRef, Subquery
 from django.db.models.functions import Coalesce
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.utils import timezone
 from django.utils.dateparse import parse_date, parse_datetime
 from django.views.decorators.cache import never_cache
@@ -28,6 +29,7 @@ from apps.channels.forms import (
 from apps.channels.models import Channel, ChannelType
 from apps.discussions.anonymity.service import resolve_thread_identities
 from apps.discussions.models import Reply
+from apps.servers.context import get_active_memberships
 from apps.servers.models import (
     Membership,
     MembershipRole,
@@ -157,6 +159,86 @@ def rules_channel(request, server_id):
     )
 
 
+def _calendar_scoped_url(server_id, calendar_params):
+    url = reverse("channels:calendar", kwargs={"server_id": server_id})
+    if calendar_params:
+        return "{}?{}".format(url, urlencode(calendar_params))
+    return url
+
+
+@never_cache
+@verified_required
+@require_GET
+def calendar_index(request):
+    """Select an accessible server before opening its read-only calendar."""
+    if not request.user.is_active:
+        raise Http404
+
+    calendar_params = {
+        key: request.GET[key]
+        for key in ("view", "date")
+        if key in request.GET
+    }
+    memberships = [
+        membership
+        for membership in get_active_memberships(request.user)
+        if (
+            get_accessible_channels_for_user(
+                request.user,
+                membership.server,
+            )
+            .filter(channel_type=ChannelType.CALENDAR)
+            .exists()
+        )
+    ]
+
+    if "server_id" in request.GET:
+        raw_server_id = request.GET["server_id"]
+        if not raw_server_id.isascii() or not raw_server_id.isdigit():
+            raise Http404
+        try:
+            server_id = int(raw_server_id)
+        except ValueError as exc:
+            raise Http404 from exc
+        if server_id < 1:
+            raise Http404
+        if not any(
+            membership.server_id == server_id
+            for membership in memberships
+        ):
+            raise Http404
+        return redirect(_calendar_scoped_url(server_id, calendar_params))
+
+    if not memberships:
+        raise Http404
+    if len(memberships) == 1:
+        return redirect(
+            _calendar_scoped_url(
+                memberships[0].server_id,
+                calendar_params,
+            )
+        )
+
+    server_options = []
+    for membership in memberships:
+        params = {"server_id": membership.server_id}
+        params.update(calendar_params)
+        server_options.append(
+            {
+                "server": membership.server,
+                "url": "{}?{}".format(
+                    reverse("channels:calendar_index"),
+                    urlencode(params),
+                ),
+            }
+        )
+    return render(
+        request,
+        "channels/calendar_server_select.html",
+        {"server_options": server_options},
+    )
+
+
 @never_cache
 @verified_required
 @require_GET
@@ -263,6 +345,15 @@ def calendar_view(request, server_id):
             "next_url": period_url(next_date),
             "month_url": period_url(selected_date, "month"),
             "week_url": period_url(selected_date, "week"),
+            "calendar_index_url": "{}?{}".format(
+                reverse("channels:calendar_index"),
+                urlencode(
+                    {
+                        "view": view_type,
+                        "date": selected_date.isoformat(),
+                    }
+                ),
+            ),
         },
     )
 

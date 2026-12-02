@@ -678,6 +678,7 @@ class CalendarViewTests(CalendarFixtureMixin, TestCase):
             "channels:calendar",
             kwargs={"server_id": self.server.pk},
         )
+        self.calendar_index_url = reverse("channels:calendar_index")
 
     def make_server_event(self, *, channel, title, status=CalendarEvent.Status.SCHEDULED):
         announcement = self.make_announcement(
@@ -700,9 +701,161 @@ class CalendarViewTests(CalendarFixtureMixin, TestCase):
 
         response = self.client.get(self.url)
 
+        self.assertEqual(
+            self.url,
+            "/channels/{}/calendar/".format(self.server.pk),
+        )
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Accessible Quiz")
         self.assertTemplateUsed(response, "channels/calendar.html")
+
+    def test_calendar_index_redirects_single_server_and_preserves_period(self):
+        response = self.client.get(
+            "/channels/calendar/",
+            {"view": "week", "date": "2026-12-10"},
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(
+            response["Location"],
+            "{}?view=week&date=2026-12-10".format(self.url),
+        )
+        calendar_response = self.client.get(response["Location"])
+        self.assertEqual(calendar_response.status_code, 200)
+        self.assertEqual(calendar_response.context["view_type"], "week")
+        self.assertEqual(
+            calendar_response.context["selected_date"],
+            date(2026, 12, 10),
+        )
+
+    def test_calendar_index_offers_selection_for_multiple_servers(self):
+        second_server = Server.objects.create(
+            name="Second Calendar Class",
+            slug="second-calendar-class",
+            created_by=self.user,
+        )
+        Membership.objects.create(
+            user=self.student,
+            server=second_server,
+            role=MembershipRole.STUDENT,
+        )
+        Channel.objects.create(
+            server=second_server,
+            name="Calendar",
+            slug="calendar",
+            channel_type=ChannelType.CALENDAR,
+        )
+
+        response = self.client.get(self.calendar_index_url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTemplateUsed(
+            response,
+            "channels/calendar_server_select.html",
+        )
+        self.assertContains(response, self.server.name)
+        self.assertContains(response, second_server.name)
+        self.assertContains(
+            response,
+            'href="{}?server_id={}"'.format(
+                self.calendar_index_url,
+                second_server.pk,
+            ),
+        )
+
+    def test_calendar_index_selection_opens_only_the_selected_server(self):
+        self.make_server_event(
+            channel=self.subject,
+            title="First Server Quiz",
+        )
+        second_server = Server.objects.create(
+            name="Second Calendar Class",
+            slug="second-calendar-class",
+            created_by=self.user,
+        )
+        second_membership = Membership.objects.create(
+            user=self.student,
+            server=second_server,
+            role=MembershipRole.STUDENT,
+        )
+        MembershipSubject.objects.create(
+            membership=second_membership,
+            subject_code="OTHER101",
+        )
+        second_subject = Channel.objects.create(
+            server=second_server,
+            name="Other Subject",
+            slug="OTHER101",
+            subject_code="OTHER101",
+            channel_type=ChannelType.SUBJECT,
+        )
+        Channel.objects.create(
+            server=second_server,
+            name="Calendar",
+            slug="calendar",
+            channel_type=ChannelType.CALENDAR,
+        )
+        self.make_announcement(
+            subject_channel=second_subject,
+            title="Second Server Quiz",
+        )
+        second_announcement = Announcement.objects.get(
+            title="Second Server Quiz",
+        )
+        CalendarEvent.objects.create(
+            announcement=second_announcement,
+            status=CalendarEvent.Status.SCHEDULED,
+        )
+
+        selection_response = self.client.get(
+            "/channels/calendar/",
+            {
+                "server_id": second_server.pk,
+                "view": "week",
+                "date": "2026-12-10",
+            },
+        )
+
+        self.assertEqual(selection_response.status_code, 302)
+        self.assertEqual(
+            selection_response["Location"],
+            "{}?view=week&date=2026-12-10".format(
+                reverse(
+                    "channels:calendar",
+                    kwargs={"server_id": second_server.pk},
+                )
+            ),
+        )
+        calendar_response = self.client.get(selection_response["Location"])
+        self.assertEqual(calendar_response.status_code, 200)
+        self.assertEqual(
+            calendar_response.context["server"].pk,
+            second_server.pk,
+        )
+        self.assertContains(calendar_response, "Second Server Quiz")
+        self.assertNotContains(calendar_response, "First Server Quiz")
+
+    def test_calendar_index_rejects_an_inaccessible_server_selection(self):
+        inaccessible_server = Server.objects.create(
+            name="Inaccessible Class",
+            slug="inaccessible-class",
+            created_by=self.user,
+        )
+
+        response = self.client.get(
+            self.calendar_index_url,
+            {"server_id": inaccessible_server.pk},
+        )
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_calendar_index_rejects_post_requests(self):
+        response = self.client.post(
+            self.calendar_index_url,
+            {"server_id": self.server.pk},
+        )
+
+        self.assertEqual(response.status_code, 405)
 
     def test_member_sees_only_accessible_subjects_and_requested_server(self):
         self.make_server_event(channel=self.subject, title="Visible CS Quiz")
