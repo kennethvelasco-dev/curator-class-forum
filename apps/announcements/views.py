@@ -1,8 +1,13 @@
 ﻿"""Views for class announcements."""
 
+import hashlib
+import json
+
 from django.contrib import messages
 from django.contrib.auth import get_user_model
+from django.core import signing
 from django.core.exceptions import ValidationError
+from django.core.signing import BadSignature
 from django.db import transaction
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
@@ -21,6 +26,63 @@ from apps.servers.models import (
 )
 from apps.servers.permissions import can_view_server_member_list
 from apps.servers.services.access import user_can_access_channel
+
+
+STALE_EDIT_MESSAGE = (
+    "This announcement changed after you opened it. Reload the page "
+    "before trying again."
+)
+
+
+def _announcement_version_payload(announcement, server_id):
+    snapshot = {
+        "announcement_id": announcement.pk,
+        "server_id": server_id,
+        "subject_channel_id": announcement.subject_channel_id,
+        "author_id": announcement.author_id,
+        "title": announcement.title,
+        "body": announcement.body,
+        "tag": announcement.tag,
+        "class_status": announcement.class_status,
+        "event_date": announcement.event_date.isoformat(),
+        "event_time": announcement.event_time.isoformat(),
+        "location_or_link": announcement.location_or_link,
+        "is_edited": announcement.is_edited,
+        "created_at": announcement.created_at.isoformat(),
+    }
+    serialized_snapshot = json.dumps(
+        snapshot,
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    digest = hashlib.sha256(serialized_snapshot).hexdigest()
+    return {
+        "announcement_id": announcement.pk,
+        "server_id": server_id,
+        "digest": digest,
+    }
+
+
+def _announcement_version_token(announcement, server_id):
+    return signing.dumps(
+        _announcement_version_payload(announcement, server_id),
+        salt="announcements.edit-version",
+    )
+
+
+def _is_current_announcement_version(token, announcement, server_id):
+    try:
+        submitted_version = signing.loads(
+            token,
+            salt="announcements.edit-version",
+        )
+    except BadSignature:
+        return False
+
+    return submitted_version == _announcement_version_payload(
+        announcement,
+        server_id,
+    )
 
 
 def _lock_announcement_publishing_access(user, server_id):
@@ -215,6 +277,7 @@ def edit_announcement(request, server_id, announcement_id):
             announcement.subject_channel = channel
 
         form = AnnouncementForm(server=server, instance=announcement)
+        original_channel_id = announcement.subject_channel_id
         return render(
             request,
             "announcements/create.html",
@@ -223,6 +286,11 @@ def edit_announcement(request, server_id, announcement_id):
                 "announcement": announcement,
                 "form": form,
                 "is_edit": True,
+                "version_token": _announcement_version_token(
+                    announcement,
+                    server.pk,
+                ),
+                "original_channel_id": original_channel_id,
             },
         )
 
@@ -251,6 +319,31 @@ def edit_announcement(request, server_id, announcement_id):
         if original_channel is None:
             raise Http404
         announcement.subject_channel = original_channel
+        original_channel_id = announcement.subject_channel_id
+
+        if not _is_current_announcement_version(
+            request.POST.get("version_token", ""),
+            announcement,
+            server.pk,
+        ):
+            form = AnnouncementForm(
+                request.POST,
+                instance=announcement,
+                server=server,
+            )
+            form.add_error(None, STALE_EDIT_MESSAGE)
+            return render(
+                request,
+                "announcements/create.html",
+                {
+                    "server": server,
+                    "announcement": announcement,
+                    "form": form,
+                    "is_edit": True,
+                    "version_token": request.POST.get("version_token", ""),
+                    "original_channel_id": original_channel_id,
+                },
+            )
 
         original_values = {
             "subject_channel_id": announcement.subject_channel_id,
@@ -317,6 +410,7 @@ def edit_announcement(request, server_id, announcement_id):
                 channel_id=channel.pk,
             )
 
+    announcement.refresh_from_db()
     return render(
         request,
         "announcements/create.html",
@@ -325,6 +419,11 @@ def edit_announcement(request, server_id, announcement_id):
             "announcement": announcement,
             "form": form,
             "is_edit": True,
+            "version_token": _announcement_version_token(
+                announcement,
+                server.pk,
+            ),
+            "original_channel_id": original_channel_id,
         },
     )
 

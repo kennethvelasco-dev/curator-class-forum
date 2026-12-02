@@ -11,9 +11,17 @@
             Subject Code: {{ channel.slug }}
         </p>
 
+        {% if messages %}
+            {% for message in messages %}
+                <div class="form-message" role="status">
+                    {{ message }}
+                </div>
+            {% endfor %}
+        {% endif %}
+
         {% if announcements %}
             {% for announcement in announcements %}
-                <article class="announcement-card">
+                <article class="announcement-card" id="announcement-{{ announcement.pk }}">
                     <p class="eyebrow">
                         {{ announcement.get_tag_display }}
                     </p>

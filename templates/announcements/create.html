@@ -23,6 +23,9 @@
 
         <form method="post" class="account-form">
             {% csrf_token %}
+            {% if is_edit %}
+                <input type="hidden" name="version_token" value="{{ version_token }}">
+            {% endif %}
 
             {% for field in form %}
                 <div class="form-field">
@@ -52,7 +55,7 @@
                 {% if is_edit %}Save Changes{% else %}Publish Announcement{% endif %}
             </button>
             {% if is_edit %}
-                <a href="{% url 'announcements:channel' server_id=server.pk channel_id=announcement.subject_channel_id %}">
+                <a href="{% url 'announcements:channel' server_id=server.pk channel_id=original_channel_id %}">
                     Cancel
                 </a>
             {% endif %}

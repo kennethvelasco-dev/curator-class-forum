@@ -2,6 +2,7 @@
 """Tests for announcement forms and publishing permissions."""
 
 import uuid
+from html.parser import HTMLParser
 
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
@@ -21,6 +22,28 @@ from apps.servers.models import (
 
 
 User = get_user_model()
+
+
+class AnnouncementArticleParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.articles = {}
+        self.current_article_id = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "article":
+            article_id = dict(attrs).get("id", "")
+            if article_id.startswith("announcement-"):
+                self.current_article_id = article_id
+                self.articles[article_id] = []
+
+    def handle_data(self, data):
+        if self.current_article_id is not None:
+            self.articles[self.current_article_id].append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "article":
+            self.current_article_id = None
 
 
 class AnnouncementFormTests(TestCase):
@@ -227,6 +250,7 @@ class AnnouncementPublishingTests(TestCase):
     def announcement_edit_data(self, announcement, **overrides):
         data = {
             "submission_id": str(uuid.uuid4()),
+            "version_token": "",
             "subject_channel": announcement.subject_channel_id,
             "title": announcement.title,
             "body": announcement.body,
@@ -238,6 +262,11 @@ class AnnouncementPublishingTests(TestCase):
         }
         data.update(overrides)
         return data
+
+    def announcement_edit_version_token(self, announcement):
+        response = self.client.get(self.announcement_edit_url(announcement))
+        self.assertEqual(response.status_code, 200)
+        return response.context["version_token"]
 
     def announcement_edit_url(self, announcement, server=None):
         return reverse(
@@ -285,6 +314,8 @@ class AnnouncementPublishingTests(TestCase):
         for tag in AnnouncementTag.values:
             with self.subTest(tag=tag):
                 data = self.announcement_data()
+                title = f"Announcement for {tag}"
+                data["title"] = title
                 data["tag"] = tag
                 if tag == AnnouncementTag.CLASS_STATUS:
                     data["class_status"] = ClassStatus.HELD
@@ -295,6 +326,8 @@ class AnnouncementPublishingTests(TestCase):
                     response,
                     self.channel_announcements_url(),
                 )
+                announcement = Announcement.objects.get(title=title)
+                self.assertEqual(announcement.tag, tag)
 
         self.assertEqual(Announcement.objects.count(), len(AnnouncementTag))
 
@@ -475,15 +508,17 @@ class AnnouncementPublishingTests(TestCase):
 
     def test_officer_can_edit_announcement_in_place(self):
         announcement = self.create_published_announcement()
+        self.client.force_login(self.officer)
+        version_token = self.announcement_edit_version_token(announcement)
         original_author = announcement.author
         original_created_at = announcement.created_at
         original_pk = announcement.pk
-        self.client.force_login(self.officer)
 
         response = self.client.post(
             self.announcement_edit_url(announcement),
             self.announcement_edit_data(
                 announcement,
+                version_token=version_token,
                 title="Updated Class Announcement",
                 body="The updated class details.",
             ),
@@ -501,11 +536,13 @@ class AnnouncementPublishingTests(TestCase):
     def test_president_can_edit_announcement(self):
         announcement = self.create_published_announcement()
         self.client.force_login(self.president)
+        version_token = self.announcement_edit_version_token(announcement)
 
         response = self.client.post(
             self.announcement_edit_url(announcement),
             self.announcement_edit_data(
                 announcement,
+                version_token=version_token,
                 title="President's Updated Announcement",
             ),
         )
@@ -533,8 +570,10 @@ class AnnouncementPublishingTests(TestCase):
         announcement = self.create_published_announcement()
         original_title = announcement.title
         self.client.force_login(self.officer)
+        version_token = self.announcement_edit_version_token(announcement)
         data = self.announcement_edit_data(
             announcement,
+            version_token=version_token,
             title="Invalid Updated Announcement",
             event_time="",
         )
@@ -550,27 +589,96 @@ class AnnouncementPublishingTests(TestCase):
         self.assertEqual(announcement.title, original_title)
         self.assertFalse(announcement.is_edited)
 
-    def test_no_op_edit_does_not_mark_announcement_as_edited(self):
+    def test_stale_edit_form_cannot_overwrite_a_newer_edit(self):
         announcement = self.create_published_announcement()
         self.client.force_login(self.officer)
 
-        response = self.client.post(
+        first_form = self.client.get(self.announcement_edit_url(announcement))
+        stale_form = self.client.get(self.announcement_edit_url(announcement))
+        first_token = first_form.context["version_token"]
+        stale_token = stale_form.context["version_token"]
+        self.assertEqual(first_token, stale_token)
+
+        first_response = self.client.post(
             self.announcement_edit_url(announcement),
-            self.announcement_edit_data(announcement),
+            self.announcement_edit_data(
+                announcement,
+                version_token=first_token,
+                title="First editor title",
+                body="First editor body",
+            ),
+        )
+        self.assertRedirects(first_response, self.channel_announcements_url())
+
+        stale_response = self.client.post(
+            self.announcement_edit_url(announcement),
+            self.announcement_edit_data(
+                announcement,
+                version_token=stale_token,
+                title="Stale editor title",
+                body="Stale editor body",
+                event_date="2027-01-15",
+            ),
         )
 
-        self.assertRedirects(response, self.channel_announcements_url())
+        self.assertEqual(stale_response.status_code, 200)
+        self.assertContains(stale_response, "changed after you opened it")
+        announcement.refresh_from_db()
+        self.assertEqual(announcement.title, "First editor title")
+        self.assertEqual(announcement.body, "First editor body")
+        self.assertEqual(announcement.event_date.isoformat(), "2026-12-10")
+        self.assertTrue(announcement.is_edited)
+
+    def test_tampered_edit_version_token_is_rejected(self):
+        announcement = self.create_published_announcement()
+        self.client.force_login(self.officer)
+        version_token = self.announcement_edit_version_token(announcement)
+
+        response = self.client.post(
+            self.announcement_edit_url(announcement),
+            self.announcement_edit_data(
+                announcement,
+                version_token=f"{version_token}tampered",
+                title="Tampered token edit",
+            ),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "changed after you opened it")
+        announcement.refresh_from_db()
+        self.assertEqual(announcement.title, "Published Class Update")
+        self.assertFalse(announcement.is_edited)
+
+    def test_no_op_edit_does_not_mark_announcement_as_edited(self):
+        announcement = self.create_published_announcement()
+        self.client.force_login(self.officer)
+        version_token = self.announcement_edit_version_token(announcement)
+
+        response = self.client.post(
+            self.announcement_edit_url(announcement),
+            self.announcement_edit_data(
+                announcement,
+                version_token=version_token,
+            ),
+        )
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.url, self.channel_announcements_url())
+        feed_response = self.client.get(response.url)
+        self.assertContains(feed_response, "No changes were made.")
         announcement.refresh_from_db()
         self.assertFalse(announcement.is_edited)
 
     def test_edited_content_and_badge_are_visible_in_feed(self):
         announcement = self.create_published_announcement()
         self.client.force_login(self.officer)
+        version_token = self.announcement_edit_version_token(announcement)
 
         edit_response = self.client.post(
             self.announcement_edit_url(announcement),
             self.announcement_edit_data(
                 announcement,
+                version_token=version_token,
                 title="Edited Feed Announcement",
             ),
         )
@@ -586,12 +694,21 @@ class AnnouncementPublishingTests(TestCase):
         edited = self.create_published_announcement()
         edited.is_edited = True
         edited.save(update_fields=("is_edited",))
-        self.create_published_announcement()
+        unedited = self.create_published_announcement()
         self.client.force_login(self.officer)
 
         response = self.client.get(self.channel_announcements_url())
 
-        self.assertEqual(response.content.count(b"(Edited)"), 1)
+        parser = AnnouncementArticleParser()
+        parser.feed(response.content.decode())
+        self.assertIn(
+            "(Edited)",
+            "".join(parser.articles[f"announcement-{edited.pk}"]),
+        )
+        self.assertNotIn(
+            "(Edited)",
+            "".join(parser.articles[f"announcement-{unedited.pk}"]),
+        )
 
     def test_edit_action_is_visible_only_to_authorized_members(self):
         announcement = self.create_published_announcement()
@@ -607,16 +724,30 @@ class AnnouncementPublishingTests(TestCase):
         )
         MembershipSubject.objects.create(
             membership=membership,
-            subject_code="CS101",
+            subject_code=self.channel.subject_code,
             subject_name="Computer Science",
         )
         self.client.force_login(self.student)
-        student_response = self.client.get(self.channel_announcements_url())
-        self.assertNotContains(student_response, edit_link)
+        feed_response = self.client.get(self.channel_announcements_url())
+        self.assertEqual(feed_response.status_code, 200)
+        self.assertContains(feed_response, "Published Class Update")
+        self.assertNotContains(feed_response, edit_link)
 
     def test_student_cannot_edit_announcement(self):
         announcement = self.create_published_announcement()
+        membership = Membership.objects.get(
+            user=self.student,
+            server=self.server,
+        )
+        MembershipSubject.objects.create(
+            membership=membership,
+            subject_code=self.channel.subject_code,
+            subject_name="Computer Science",
+        )
         self.client.force_login(self.student)
+        feed_response = self.client.get(self.channel_announcements_url())
+        self.assertEqual(feed_response.status_code, 200)
+        self.assertContains(feed_response, "Published Class Update")
 
         get_response = self.client.get(self.announcement_edit_url(announcement))
         post_response = self.client.post(
@@ -706,6 +837,80 @@ class AnnouncementPublishingTests(TestCase):
         announcement.refresh_from_db()
         self.assertEqual(announcement.title, "Published Class Update")
         self.assertFalse(announcement.is_edited)
+
+    def test_invalid_edit_cancel_link_keeps_original_subject_channel(self):
+        announcement = self.create_published_announcement()
+        other_channel = Channel.objects.create(
+            server=self.server,
+            name="Mathematics",
+            slug="MATH101",
+            subject_code="MATH101",
+            channel_type=ChannelType.SUBJECT,
+        )
+        self.client.force_login(self.officer)
+        version_token = self.announcement_edit_version_token(announcement)
+        original_channel_url = self.channel_announcements_url()
+
+        response = self.client.post(
+            self.announcement_edit_url(announcement),
+            self.announcement_edit_data(
+                announcement,
+                version_token=version_token,
+                subject_channel=other_channel.pk,
+                event_time="",
+            ),
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("event_time", response.context["form"].errors)
+        self.assertContains(response, f'href="{original_channel_url}"')
+        self.assertNotContains(
+            response,
+            reverse(
+                "announcements:channel",
+                kwargs={
+                    "server_id": self.server.pk,
+                    "channel_id": other_channel.pk,
+                },
+            ),
+        )
+        announcement.refresh_from_db()
+        self.assertEqual(announcement.subject_channel, self.channel)
+
+    def test_valid_edit_can_move_announcement_to_another_server_subject_channel(self):
+        announcement = self.create_published_announcement()
+        other_channel = Channel.objects.create(
+            server=self.server,
+            name="Mathematics",
+            slug="MATH101",
+            subject_code="MATH101",
+            channel_type=ChannelType.SUBJECT,
+        )
+        self.client.force_login(self.officer)
+        version_token = self.announcement_edit_version_token(announcement)
+
+        response = self.client.post(
+            self.announcement_edit_url(announcement),
+            self.announcement_edit_data(
+                announcement,
+                version_token=version_token,
+                subject_channel=other_channel.pk,
+            ),
+        )
+
+        self.assertRedirects(
+            response,
+            reverse(
+                "announcements:channel",
+                kwargs={
+                    "server_id": self.server.pk,
+                    "channel_id": other_channel.pk,
+                },
+            ),
+        )
+        announcement.refresh_from_db()
+        self.assertEqual(announcement.subject_channel, other_channel)
+        self.assertTrue(announcement.is_edited)
 
     def test_officer_from_another_server_cannot_edit_announcement(self):
         announcement = self.create_published_announcement()
