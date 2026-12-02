@@ -1,11 +1,15 @@
 ﻿
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlparse
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
+from django.utils import timezone
 
+from apps.announcements.models import Announcement, AnnouncementTag
 from apps.channels.models import Channel, ChannelType
+from apps.discussions.models import Thread
 from apps.servers.models import (
     Membership,
     MembershipRole,
@@ -431,6 +435,104 @@ class SubjectChannelViewTests(TestCase):
                 "channels:subject",
                 args=[self.server.pk, self.channel.pk],
             )
+        )
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_discussion_pagination_preserves_announcement_page_and_cursor(self):
+        announcements = [
+            Announcement.objects.create(
+                subject_channel=self.channel,
+                author=self.officer,
+                title=f"Subject notice {index:02}",
+                body="Announcement body.",
+                tag=AnnouncementTag.GENERAL,
+                class_status="",
+                event_date="2026-12-10",
+                event_time="09:30",
+            )
+            for index in range(21)
+        ]
+        fixed_time = timezone.now()
+        Announcement.objects.filter(
+            pk__in=[announcement.pk for announcement in announcements],
+        ).update(created_at=fixed_time)
+        Thread.objects.bulk_create(
+            [
+                Thread(
+                    channel=self.channel,
+                    author=self.officer,
+                    title=f"Discussion {index:02}",
+                    body="Discussion body.",
+                )
+                for index in range(21)
+            ]
+        )
+        self.client.force_login(self.officer)
+
+        first_page = self.client.get(
+            reverse("channels:subject", args=[self.server.pk, self.channel.pk])
+        )
+        self.assertEqual(first_page.status_code, 200)
+        first_discussion_query = parse_qs(
+            urlparse(first_page.context["pagination"]["next_url"]).query
+        )
+        self.assertNotIn("announcement_page", first_discussion_query)
+        self.assertNotIn("announcement_cursor", first_discussion_query)
+        announcement_page_two = self.client.get(
+            reverse("channels:subject", args=[self.server.pk, self.channel.pk])
+            + first_page.context["announcement_pagination"]["next_url"]
+        )
+        self.assertEqual(announcement_page_two.status_code, 200)
+        expected_announcement_ids = [
+            announcement.pk
+            for announcement in announcement_page_two.context[
+                "announcement_page"
+            ].object_list
+        ]
+        discussion_next_url = announcement_page_two.context[
+            "pagination"
+        ]["next_url"]
+        query = parse_qs(urlparse(discussion_next_url).query)
+
+        self.assertEqual(query["page"], ["2"])
+        self.assertEqual(
+            query["snapshot"],
+            [announcement_page_two.context["pagination"]["snapshot"]],
+        )
+        self.assertEqual(query["announcement_page"], ["2"])
+        self.assertTrue(query["announcement_cursor"][0])
+
+        followed_discussion_page = self.client.get(
+            reverse("channels:subject", args=[self.server.pk, self.channel.pk])
+            + discussion_next_url
+        )
+
+        self.assertEqual(followed_discussion_page.status_code, 200)
+        self.assertEqual(
+            followed_discussion_page.context["pagination"]["number"],
+            2,
+        )
+        self.assertEqual(
+            followed_discussion_page.context["announcement_page"].number,
+            2,
+        )
+        self.assertEqual(
+            [
+                announcement.pk
+                for announcement in followed_discussion_page.context[
+                    "announcement_page"
+                ].object_list
+            ],
+            expected_announcement_ids,
+        )
+
+    def test_invalid_announcement_page_remains_rejected(self):
+        self.client.force_login(self.officer)
+
+        response = self.client.get(
+            reverse("channels:subject", args=[self.server.pk, self.channel.pk]),
+            {"announcement_page": "invalid"},
         )
 
         self.assertEqual(response.status_code, 404)

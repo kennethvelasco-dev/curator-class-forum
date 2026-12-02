@@ -64,10 +64,19 @@ def _feed_snapshot(token):
     return snapshot, token
 
 
-def _feed_page_url(page_number, snapshot_token):
-    return "?{}".format(
-        urlencode({"page": page_number, "snapshot": snapshot_token})
-    )
+def _feed_page_url(
+    page_number,
+    snapshot_token,
+    *,
+    announcement_page=None,
+    announcement_cursor=None,
+):
+    params = {"page": page_number, "snapshot": snapshot_token}
+    if announcement_page is not None:
+        params["announcement_page"] = announcement_page
+        if announcement_cursor:
+            params["announcement_cursor"] = announcement_cursor
+    return "?{}".format(urlencode(params))
 
 
 def _lock_channel_management_access(user, server_id):
@@ -222,13 +231,23 @@ def subject_channel(request, server_id, channel_id):
         "has_other_pages": page_number > 1 or has_next,
         "has_previous": page_number > 1,
         "previous_url": (
-            _feed_page_url(page_number - 1, snapshot_token)
+            _feed_page_url(
+                page_number - 1,
+                snapshot_token,
+                announcement_page=request.GET.get("announcement_page"),
+                announcement_cursor=request.GET.get("announcement_cursor"),
+            )
             if page_number > 1
             else ""
         ),
         "has_next": has_next,
         "next_url": (
-            _feed_page_url(page_number + 1, snapshot_token)
+            _feed_page_url(
+                page_number + 1,
+                snapshot_token,
+                announcement_page=request.GET.get("announcement_page"),
+                announcement_cursor=request.GET.get("announcement_cursor"),
+            )
             if has_next
             else ""
         ),
