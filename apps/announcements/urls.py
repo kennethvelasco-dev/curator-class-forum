@@ -9,6 +9,11 @@ app_name = "announcements"
 
 urlpatterns = [
     path(
+        "<int:server_id>/",
+        views.announcement_feed,
+        name="feed",
+    ),
+    path(
         "<int:server_id>/subjects/<int:channel_id>/",
         views.channel_announcements,
         name="channel",

@@ -4,17 +4,20 @@
 import sqlite3
 import uuid
 from html.parser import HTMLParser
+from urllib.parse import parse_qs, urlparse
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, OperationalError, connection, transaction
 from django.test import TestCase
 from django.urls import reverse
+from django.utils import timezone
 
 from apps.announcements import services as announcement_services
 from apps.announcements.forms import AnnouncementForm
 from apps.announcements.models import Announcement, AnnouncementTag, ClassStatus
 from apps.channels.models import Channel, ChannelType
+from apps.discussions.models import Thread
 from apps.servers.models import (
     Membership,
     MembershipRole,
@@ -217,6 +220,12 @@ class AnnouncementPublishingTests(TestCase):
             slug="CS101",
             subject_code="CS101",
             channel_type=ChannelType.SUBJECT,
+        )
+        self.announcements_channel = Channel.objects.create(
+            server=self.server,
+            name="Announcements",
+            slug="announcements",
+            channel_type=ChannelType.ANNOUNCEMENTS,
         )
 
         self.add_membership(self.president, MembershipRole.PRESIDENT)
@@ -448,16 +457,23 @@ class AnnouncementPublishingTests(TestCase):
 
         self.assertEqual(response.status_code, 403)
         self.assertEqual(Announcement.objects.count(), 0)
-    def create_published_announcement(self):
+
+    def create_published_announcement(self, channel=None, title=None):
         return Announcement.objects.create(
-            subject_channel=self.channel,
+            subject_channel=channel or self.channel,
             author=self.officer,
-            title="Published Class Update",
+            title=title or "Published Class Update",
             body="The next class will cover chapter two.",
             tag=AnnouncementTag.GENERAL,
             class_status="",
             event_date="2026-12-10",
             event_time="09:30",
+        )
+
+    def announcement_feed_url(self, server=None):
+        return reverse(
+            "announcements:feed",
+            kwargs={"server_id": (server or self.server).pk},
         )
 
     def channel_announcements_url(self):
@@ -468,6 +484,315 @@ class AnnouncementPublishingTests(TestCase):
                 "channel_id": self.channel.pk,
             },
         )
+
+    def subject_page_url(self, channel=None, server=None):
+        return reverse(
+            "channels:subject",
+            kwargs={
+                "server_id": (server or self.server).pk,
+                "channel_id": (channel or self.channel).pk,
+            },
+        )
+
+    def test_central_feed_groups_subjects_and_omits_empty_groups(self):
+        algebra = Channel.objects.create(
+            server=self.server,
+            name="Algebra",
+            slug="MATH101",
+            subject_code="MATH101",
+            channel_type=ChannelType.SUBJECT,
+        )
+        Channel.objects.create(
+            server=self.server,
+            name="Biology",
+            slug="BIO101",
+            subject_code="BIO101",
+            channel_type=ChannelType.SUBJECT,
+        )
+        self.create_published_announcement(title="Computer Science notice")
+        self.create_published_announcement(
+            channel=algebra,
+            title="Algebra notice",
+        )
+        self.client.force_login(self.officer)
+
+        response = self.client.get(self.announcement_feed_url())
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [group["subject"].name for group in response.context["groups"]],
+            ["Algebra", "Computer Science"],
+        )
+        self.assertContains(response, "Algebra notice")
+        self.assertContains(response, "Computer Science notice")
+        self.assertNotContains(response, "Biology")
+
+    def test_student_central_feed_only_shows_approved_subjects(self):
+        algebra = Channel.objects.create(
+            server=self.server,
+            name="Algebra",
+            slug="MATH101",
+            subject_code="MATH101",
+            channel_type=ChannelType.SUBJECT,
+        )
+        membership = Membership.objects.get(
+            user=self.student,
+            server=self.server,
+        )
+        MembershipSubject.objects.create(
+            membership=membership,
+            subject_code="CS101",
+            subject_name="Computer Science",
+        )
+        self.create_published_announcement(title="Enrolled subject notice")
+        self.create_published_announcement(
+            channel=algebra,
+            title="Unenrolled subject notice",
+        )
+        self.client.force_login(self.student)
+
+        response = self.client.get(self.announcement_feed_url())
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Enrolled subject notice")
+        self.assertNotContains(response, "Unenrolled subject notice")
+
+    def test_central_feed_requires_access_to_server_announcements_channel(self):
+        visitor = self.create_user("visitor")
+        self.client.force_login(visitor)
+
+        response = self.client.get(self.announcement_feed_url())
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_active_president_can_read_announcements_from_own_subjects(self):
+        algebra = Channel.objects.create(
+            server=self.server,
+            name="Algebra",
+            slug="MATH101",
+            subject_code="MATH101",
+            channel_type=ChannelType.SUBJECT,
+        )
+        self.create_published_announcement(title="Computer Science update")
+        self.create_published_announcement(
+            channel=algebra,
+            title="Algebra update",
+        )
+        self.client.force_login(self.president)
+
+        response = self.client.get(self.announcement_feed_url())
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            [group["subject"].name for group in response.context["groups"]],
+            ["Algebra", "Computer Science"],
+        )
+        self.assertContains(response, "Algebra update")
+        self.assertContains(response, "Computer Science update")
+
+    def test_central_feed_isolated_from_other_servers(self):
+        other_server = Server.objects.create(
+            name="Other Class",
+            slug="other-class",
+            created_by=self.president,
+        )
+        Membership.objects.create(
+            user=self.officer,
+            server=other_server,
+            role=MembershipRole.OFFICER,
+        )
+        other_channel = Channel.objects.create(
+            server=other_server,
+            name="Physics",
+            slug="PHY101",
+            subject_code="PHY101",
+            channel_type=ChannelType.SUBJECT,
+        )
+        self.create_published_announcement(
+            title="Current server notice",
+        )
+        self.create_published_announcement(
+            channel=other_channel,
+            title="Other server notice",
+        )
+        self.client.force_login(self.officer)
+
+        response = self.client.get(self.announcement_feed_url())
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Current server notice")
+        self.assertNotContains(response, "Other server notice")
+
+    def test_central_feed_paginates_twenty_rows_in_stable_order(self):
+        announcements = [
+            self.create_published_announcement(title=f"Notice {index:02}")
+            for index in range(21)
+        ]
+        fixed_time = timezone.now()
+        Announcement.objects.filter(
+            pk__in=[item.pk for item in announcements],
+        ).update(created_at=fixed_time)
+        expected_ids = list(
+            Announcement.objects.filter(subject_channel=self.channel)
+            .order_by("-created_at", "-pk")
+            .values_list("pk", flat=True)
+        )
+        self.client.force_login(self.officer)
+
+        first_page = self.client.get(self.announcement_feed_url())
+        second_page = self.client.get(
+            self.announcement_feed_url(),
+            {"page": "2"},
+        )
+
+        self.assertEqual(first_page.status_code, 200)
+        self.assertEqual(second_page.status_code, 200)
+        self.assertEqual(first_page.context["feed_page"].paginator.per_page, 20)
+        self.assertEqual(
+            [item.pk for item in first_page.context["feed_page"].object_list],
+            expected_ids[:20],
+        )
+        self.assertEqual(
+            [item.pk for item in second_page.context["feed_page"].object_list],
+            expected_ids[20:],
+        )
+        self.assertEqual(
+            self.client.get(
+                self.announcement_feed_url(),
+                {"page": "3"},
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.get(
+                self.announcement_feed_url(),
+                {"page": "9" * 5000},
+            ).status_code,
+            404,
+        )
+
+    def test_subject_page_shows_announcement_without_creating_a_duplicate(self):
+        announcement = self.create_published_announcement()
+        self.client.force_login(self.officer)
+
+        central_response = self.client.get(self.announcement_feed_url())
+        subject_response = self.client.get(self.subject_page_url())
+
+        self.assertEqual(central_response.status_code, 200)
+        self.assertEqual(subject_response.status_code, 200)
+        self.assertContains(central_response, announcement.title)
+        self.assertContains(subject_response, announcement.title)
+        self.assertContains(subject_response, "Officer")
+        self.assertNotContains(subject_response, self.officer.email)
+        self.assertEqual(
+            Announcement.objects.filter(pk=announcement.pk).count(),
+            1,
+        )
+
+    def test_enrolled_student_can_read_announcement_on_subject_page(self):
+        membership = Membership.objects.get(
+            user=self.student,
+            server=self.server,
+        )
+        MembershipSubject.objects.create(
+            membership=membership,
+            subject_code=self.channel.subject_code,
+            subject_name=self.channel.name,
+        )
+        self.create_published_announcement(title="Student-visible update")
+        self.client.force_login(self.student)
+
+        response = self.client.get(self.subject_page_url())
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Student-visible update")
+
+    def test_subject_page_announcement_pagination_is_independent(self):
+        for index in range(21):
+            self.create_published_announcement(title=f"Subject notice {index:02}")
+        self.client.force_login(self.officer)
+
+        response = self.client.get(
+            self.subject_page_url(),
+            {"announcement_page": "2"},
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["pagination"]["number"], 1)
+        self.assertEqual(response.context["announcement_page"].number, 2)
+
+    def test_announcement_pagination_urls_preserve_discussion_page_and_snapshot(self):
+        for index in range(41):
+            self.create_published_announcement(
+                title=f"Pagination update {index:02}",
+            )
+        for index in range(21):
+            Thread.objects.create(
+                channel=self.channel,
+                author=self.officer,
+                title=f"Discussion {index:02}",
+                body="Discussion body.",
+            )
+        self.client.force_login(self.officer)
+        initial_response = self.client.get(self.subject_page_url())
+        snapshot = initial_response.context["pagination"]["snapshot"]
+
+        response = self.client.get(
+            self.subject_page_url(),
+            {
+                "page": "2",
+                "snapshot": snapshot,
+                "announcement_page": "2",
+            },
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.context["pagination"]["number"], 2)
+        self.assertEqual(response.context["announcement_page"].number, 2)
+        for key, expected_announcement_page in (
+            ("previous_url", "1"),
+            ("next_url", "3"),
+        ):
+            with self.subTest(pagination_link=key):
+                query = parse_qs(
+                    urlparse(
+                        response.context["announcement_pagination"][key]
+                    ).query
+                )
+                self.assertEqual(
+                    query,
+                    {
+                        "page": ["2"],
+                        "snapshot": [snapshot],
+                        "announcement_page": [expected_announcement_page],
+                    },
+                )
+
+    def test_unenrolled_student_cannot_read_subject_page_announcements(self):
+        self.create_published_announcement()
+        self.client.force_login(self.student)
+
+        response = self.client.get(self.subject_page_url())
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_edited_announcement_label_appears_in_both_feeds(self):
+        announcement = self.create_published_announcement()
+        announcement.is_edited = True
+        announcement.save(update_fields=("is_edited",))
+        self.client.force_login(self.officer)
+
+        central_response = self.client.get(self.announcement_feed_url())
+        subject_response = self.client.get(self.subject_page_url())
+
+        for response in (central_response, subject_response):
+            self.assertEqual(response.status_code, 200)
+            parser = AnnouncementArticleParser()
+            parser.feed(response.content.decode())
+            self.assertIn(
+                "(Edited)",
+                "".join(parser.articles[f"announcement-{announcement.pk}"]),
+            )
 
     def test_enrolled_student_can_read_channel_announcements(self):
         membership = Membership.objects.get(

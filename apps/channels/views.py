@@ -17,6 +17,8 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_http_methods
 
 from apps.accounts.decorators import verified_required
+from apps.announcements.models import Announcement
+from apps.announcements.pagination import paginate_announcement_feed
 from apps.channels.forms import (
     SubjectChannelEditForm,
     SubjectChannelForm,
@@ -231,6 +233,41 @@ def subject_channel(request, server_id, channel_id):
             else ""
         ),
     }
+    announcements = (
+        Announcement.objects.filter(
+            subject_channel=channel,
+            subject_channel__server=server,
+        )
+        .select_related("author", "subject_channel")
+        .order_by("-created_at", "-pk")
+    )
+    announcement_page = paginate_announcement_feed(
+        announcements,
+        request.GET.get("announcement_page", "1"),
+    )
+    announcement_pagination = {
+        "number": announcement_page.number,
+        "has_previous": announcement_page.has_previous(),
+        "has_next": announcement_page.has_next(),
+        "previous_url": "?" + urlencode(
+            {
+                "page": page_number,
+                "snapshot": snapshot_token,
+                "announcement_page": announcement_page.previous_page_number(),
+            }
+        )
+        if announcement_page.has_previous()
+        else "",
+        "next_url": "?" + urlencode(
+            {
+                "page": page_number,
+                "snapshot": snapshot_token,
+                "announcement_page": announcement_page.next_page_number(),
+            }
+        )
+        if announcement_page.has_next()
+        else "",
+    }
     return render(
         request,
         "channels/subject.html",
@@ -240,6 +277,8 @@ def subject_channel(request, server_id, channel_id):
             "can_edit": can_view_server_member_list(request.user, server),
             "thread_items": thread_items,
             "pagination": pagination,
+            "announcement_page": announcement_page,
+            "announcement_pagination": announcement_pagination,
         },
     )
 

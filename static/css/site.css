@@ -448,6 +448,63 @@ h1 {
     padding: 2rem 0;
 }
 
+.announcement-group {
+    margin: 2rem 0;
+}
+
+.announcement-group > h2 {
+    padding-bottom: 0.75rem;
+    border-bottom: 1px solid #40594c;
+}
+
+.announcement-group > h2 a,
+.announcement-card a {
+    color: #98d7b5;
+}
+
+.announcement-card {
+    margin: 1rem 0;
+    padding: 1.25rem;
+    border: 1px solid #40594c;
+    border-radius: 0.6rem;
+    background: #14221d;
+    line-height: 1.6;
+}
+
+.announcement-card h3 {
+    margin-top: 0.4rem;
+}
+
+.announcement-card .eyebrow {
+    margin-bottom: 0;
+}
+
+.announcement-feed .subject-header .button {
+    margin-top: 0.5rem;
+}
+
+.announcement-feed .pagination,
+.subject-channel-page .pagination,
+.subject-announcements .pagination {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 1rem;
+    margin: 1.5rem 0;
+}
+
+.announcement-feed .pagination a,
+.subject-channel-page .pagination a,
+.subject-announcements .pagination a {
+    color: #98d7b5;
+}
+
+.announcement-feed .pagination span[aria-disabled="true"],
+.subject-channel-page .pagination span[aria-disabled="true"],
+.subject-announcements .pagination span[aria-disabled="true"] {
+    color: #83958a;
+}
+
 @media (max-width: 540px) {
     .subject-header {
         padding: 1.25rem;
