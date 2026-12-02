@@ -35,7 +35,11 @@ from apps.servers.services.cor_cleanup import (
     CorCleanupOutcome,
     attempt_cor_cleanup,
 )
-from apps.servers.storage import CorDeletionError, CorDeletionResult
+from apps.servers.storage import (
+    CorDeletionError,
+    CorDeletionResult,
+    encode_cor_ref,
+)
 
 
 User = get_user_model()
@@ -463,8 +467,12 @@ class CorCleanupServiceTests(TransactionTestCase):
         for model in REQUEST_MODELS:
             with self.subTest(model=model.__name__), TemporaryDirectory() as root:
                 storage = FileSystemStorage(location=root)
-                file_key = storage.save("registration.pdf", ContentFile(b"%PDF"))
-                request = create_request(model, cor_file=file_key)
+                file_key = storage.save(
+                    f"{uuid.uuid4().hex}.pdf",
+                    ContentFile(b"%PDF"),
+                )
+                cor_ref = encode_cor_ref("filesystem", file_key)
+                request = create_request(model, cor_file=cor_ref)
 
                 outcome = attempt_cor_cleanup(request, storage=storage)
 
@@ -1548,3 +1556,49 @@ class CorCleanupMigrationTests(TransactionTestCase):
             clean_executor = MigrationExecutor(connection)
             clean_executor.loader.build_graph()
             clean_executor.migrate(current_targets)
+
+
+class PrefixedCorCleanupRegressionTests(TransactionTestCase):
+    def test_prefixed_fs_and_s3_cleanup_preserve_retry_semantics(self):
+        with TemporaryDirectory() as root:
+            from apps.servers.storage import PrivateCorStorage
+
+            fs_storage = PrivateCorStorage(location=root)
+            fs_key = fs_storage.save(f"{uuid.uuid4().hex}.pdf", ContentFile(b"%PDF"))
+            fs_ref = encode_cor_ref("filesystem", fs_key)
+            fs_req = create_request(ServerRequest, cor_file=fs_ref)
+
+            outcome = attempt_cor_cleanup(fs_req, storage=fs_storage)
+            fs_req.refresh_from_db()
+            self.assertEqual(outcome, CorCleanupOutcome.DELETED)
+            self.assertFalse(fs_storage.exists(fs_key))
+            self.assertIsNone(fs_req.cor_file)
+            self.assertEqual(fs_req.cor_cleanup_status, CorCleanupStatus.COMPLETE)
+
+        s3_key = f"{uuid.uuid4().hex}.pdf"
+        s3_ref = encode_cor_ref("supabase_s3", s3_key)
+        s3_req = create_request(JoinRequest, cor_file=s3_ref)
+
+        with patch(
+            "apps.servers.storage.get_cor_storage_for_backend",
+            side_effect=OSError("transient outage"),
+        ):
+            failed_outcome = attempt_cor_cleanup(s3_req)
+
+        s3_req.refresh_from_db()
+        self.assertEqual(failed_outcome, CorCleanupOutcome.STORAGE_FAILED_RETRYABLE)
+        self.assertEqual(s3_req.cor_file, s3_ref)
+        self.assertEqual(s3_req.cor_cleanup_status, CorCleanupStatus.PENDING)
+        self.assertEqual(s3_req.cor_cleanup_attempts, 1)
+
+        with patch(
+            "apps.servers.services.cor_cleanup.delete_cor",
+            return_value=CorDeletionResult.DELETED,
+        ) as delete_mock:
+            retry_outcome = attempt_cor_cleanup(s3_req)
+
+        s3_req.refresh_from_db()
+        delete_mock.assert_called_once_with(s3_ref, storage=None)
+        self.assertEqual(retry_outcome, CorCleanupOutcome.DELETED)
+        self.assertIsNone(s3_req.cor_file)
+        self.assertEqual(s3_req.cor_cleanup_status, CorCleanupStatus.COMPLETE)

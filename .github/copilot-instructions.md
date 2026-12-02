@@ -230,12 +230,16 @@ Suggested commit prefixes:
 
 After implementing a feature, run relevant tests.
 
+Always run automated tests with `--settings=config.settings_test`. The default
+settings module refuses remote test-database create/drop via
+`config.runners.LoopbackOnlyDiscoverRunner`; there is no bypass.
+
 At minimum, verify:
 
 ```powershell
-python manage.py check
-python manage.py makemigrations --check --dry-run
-python manage.py test
+python manage.py check --settings=config.settings_test
+python manage.py makemigrations --check --dry-run --settings=config.settings_test
+python manage.py test --settings=config.settings_test
 ```
 
 Add tests for:

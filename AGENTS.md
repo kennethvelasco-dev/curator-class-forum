@@ -46,7 +46,7 @@ Use the existing stack and patterns. Do not add a frontend framework, REST frame
 Known repository facts:
 - `requirements.txt` currently declares Django `>=5.2,<5.3` and `python-dotenv>=1.0,<2.0`.
 - Local setup uses `.venv`, `.env`, `python manage.py migrate`, and `python manage.py runserver`.
-- `python manage.py test` runs the Django test suite.
+- `python manage.py test --settings=config.settings_test` runs the Django test suite against a required local-only PostgreSQL connection.
 - Existing custom email-based User model and registration-verification migrations are already in place. Inspect actual code and migration history before touching them.
 - Existing app namespaces include accounts, servers, channels, discussions, announcements, and moderation; do not assume every feature route is implemented.
 - `.env`, credentials, local database files, uploaded CoR PDFs, and other private artifacts must never be committed.
@@ -219,13 +219,20 @@ Never state that a PR is merged unless GitHub confirms it.
 
 ## 10. Required checks and test discipline
 
+Always run automated tests with `--settings=config.settings_test`. The default
+`config.settings` module installs a loopback-only test runner that refuses to
+create or drop test databases on non-loopback hosts (including remote Supabase
+endpoints). There is no bypass. Use the dedicated local `TEST_POSTGRES_*`
+database only.
+
 Run the narrowest relevant tests first, then the full suite when appropriate:
 
 ```powershell
-python manage.py check
-python manage.py makemigrations --check --dry-run
-python manage.py test apps.servers
-python manage.py test
+python manage.py check --settings=config.settings_test
+python manage.py makemigrations --check --dry-run --settings=config.settings_test
+python manage.py test apps.servers --settings=config.settings_test
+python manage.py test --settings=config.settings_test
+python manage.py test config.test_runners --settings=config.settings_test
 ```
 
 Also verify:

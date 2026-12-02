@@ -18,11 +18,15 @@ from pypdf.errors import DependencyError, LimitReachedError
 from apps.servers.storage import (
     CorDeletionError,
     CorDeletionResult,
+    InvalidCorReferenceError,
     PrivateCorStorage,
+    SupabaseCorStorage,
     _filesystem_is_case_sensitive,
     _paths_overlap,
     delete_cor,
+    encode_cor_ref,
     get_cor_storage,
+    parse_cor_ref,
 )
 from apps.servers.validators import MAX_COR_FILE_SIZE, validate_cor_file
 
@@ -576,6 +580,69 @@ class PrivateCorStorageTests(SimpleTestCase):
             Path("root") / ".cor-case-sensitivity-aBc"
         )
 
+@override_settings(
+    PRIVATE_COR_STORAGE_BACKEND="supabase_s3",
+    SUPABASE_COR_BUCKET="test-cor-bucket",
+    SUPABASE_S3_ENDPOINT="https://example.supabase.co/storage/v1/s3",
+    SUPABASE_S3_REGION="ap-southeast-1",
+    SUPABASE_S3_ACCESS_KEY_ID="test-access-key",
+    SUPABASE_S3_SECRET_ACCESS_KEY="test-secret-key",
+)
+class SupabaseCorStorageTests(SimpleTestCase):
+    def test_storage_uses_supabase_configuration(self):
+        storage = SupabaseCorStorage()
+
+        self.assertEqual(storage.bucket_name, "test-cor-bucket")
+        self.assertEqual(
+            storage.endpoint_url,
+            "https://example.supabase.co/storage/v1/s3",
+        )
+        self.assertEqual(storage.region_name, "ap-southeast-1")
+        self.assertEqual(storage.access_key, "test-access-key")
+        self.assertEqual(storage.secret_key, "test-secret-key")
+
+    def test_storage_uses_private_s3_configuration(self):
+        storage = SupabaseCorStorage()
+
+        self.assertIsNone(storage.default_acl)
+        self.assertFalse(storage.file_overwrite)
+        self.assertIsNone(storage.custom_domain)
+        self.assertEqual(storage.signature_version, "s3v4")
+        self.assertEqual(storage.addressing_style, "path")
+
+        self.assertEqual(
+            storage.object_parameters["ContentType"],
+            "application/pdf",
+        )
+        self.assertEqual(
+            storage.object_parameters["CacheControl"],
+            "private, no-store",
+        )
+
+    def test_public_and_signed_urls_are_prohibited(self):
+        storage = SupabaseCorStorage()
+
+        with self.assertRaisesRegex(ValueError, "do not have public"):
+            storage.url("test-document.pdf")
+
+    def test_generated_names_use_uuids_and_preserve_extension(self):
+        storage = SupabaseCorStorage()
+
+        with patch.object(storage, "exists", return_value=False):
+            generated_name = storage.get_available_name(
+                "student-document.PDF"
+            )
+
+        self.assertRegex(
+            generated_name,
+            r"^[0-9a-f]{32}\.pdf$",
+        )
+
+    def test_storage_selector_returns_supabase_backend(self):
+        storage = get_cor_storage()
+
+        self.assertIsInstance(storage, SupabaseCorStorage)
+
 
 class CorDeletionTests(SimpleTestCase):
     def setUp(self):
@@ -586,24 +653,46 @@ class CorDeletionTests(SimpleTestCase):
             base_url="",
         )
 
-    def test_successful_deletion_is_verified(self):
-        name = self.storage.save("registration.pdf", make_upload())
+    def _save_fs_cor(self, storage=None, content=None):
+        target = storage or self.storage
+        key = target.save(f"{uuid.uuid4().hex}.pdf", content or make_upload())
+        return key, encode_cor_ref("filesystem", key)
 
-        result = delete_cor(name, storage=self.storage)
+    def test_successful_deletion_is_verified(self):
+        key, ref = self._save_fs_cor()
+
+        result = delete_cor(ref, storage=self.storage)
 
         self.assertEqual(result, CorDeletionResult.DELETED)
-        self.assertFalse(self.storage.exists(name))
+        self.assertFalse(self.storage.exists(key))
 
     def test_missing_file_is_handled_safely(self):
-        result = delete_cor("already-missing.pdf", storage=self.storage)
+        missing_ref = encode_cor_ref("filesystem", f"{uuid.uuid4().hex}.pdf")
+        result = delete_cor(missing_ref, storage=self.storage)
 
         self.assertEqual(result, CorDeletionResult.ALREADY_ABSENT)
 
-    def test_repeated_deletion_is_idempotent(self):
-        name = self.storage.save("registration.pdf", make_upload())
+    def test_malformed_reference_raises_deletion_error_never_absent(self):
+        for malformed in (
+            "already-missing.pdf",
+            "../escape.pdf",
+            "unknown:0123456789abcdef0123456789abcdef.pdf",
+            "fs:not-a-uuid.pdf",
+        ):
+            with self.subTest(malformed=malformed):
+                with self.assertLogs("apps.servers.storage", level=logging.ERROR) as logs:
+                    with self.assertRaises(CorDeletionError) as raised:
+                        delete_cor(malformed, storage=self.storage)
+                self.assertIsInstance(
+                    raised.exception.__cause__, InvalidCorReferenceError
+                )
+                self.assertNotIn(malformed, "\n".join(logs.output))
 
-        first_result = delete_cor(name, storage=self.storage)
-        second_result = delete_cor(name, storage=self.storage)
+    def test_repeated_deletion_is_idempotent(self):
+        _key, ref = self._save_fs_cor()
+
+        first_result = delete_cor(ref, storage=self.storage)
+        second_result = delete_cor(ref, storage=self.storage)
 
         self.assertEqual(first_result, CorDeletionResult.DELETED)
         self.assertEqual(second_result, CorDeletionResult.ALREADY_ABSENT)
@@ -622,26 +711,25 @@ class CorDeletionTests(SimpleTestCase):
             location=Path(self.temporary_directory.name) / "retry",
             base_url="",
         )
-        name = storage.save(
-            "student-private-registration.pdf",
-            make_upload("student-private-registration.pdf"),
-        )
+        key, ref = self._save_fs_cor(storage=storage)
 
         with self.assertLogs("apps.servers.storage", level=logging.ERROR) as logs:
             with self.assertRaises(CorDeletionError) as raised:
-                delete_cor(name, storage=storage)
+                delete_cor(ref, storage=storage)
 
         self.assertIsInstance(raised.exception.__cause__, OSError)
-        self.assertNotIn(name, str(raised.exception))
-        self.assertTrue(storage.exists(name))
+        self.assertNotIn(key, str(raised.exception))
+        self.assertNotIn(ref, str(raised.exception))
+        self.assertTrue(storage.exists(key))
         logged_output = "\n".join(logs.output)
-        self.assertNotIn(name, logged_output)
+        self.assertNotIn(key, logged_output)
+        self.assertNotIn(ref, logged_output)
         self.assertNotIn("Cannot delete", logged_output)
         self.assertEqual(
-            delete_cor(name, storage=storage),
+            delete_cor(ref, storage=storage),
             CorDeletionResult.DELETED,
         )
-        self.assertFalse(storage.exists(name))
+        self.assertFalse(storage.exists(key))
 
     def test_deletion_is_not_reported_successful_if_file_remains(self):
         class PersistentFileStorage(FileSystemStorage):
@@ -652,13 +740,13 @@ class CorDeletionTests(SimpleTestCase):
             location=Path(self.temporary_directory.name) / "persistent",
             base_url="",
         )
-        name = storage.save("registration.pdf", make_upload())
+        key, ref = self._save_fs_cor(storage=storage)
 
         with self.assertLogs("apps.servers.storage", level=logging.ERROR):
             with self.assertRaises(CorDeletionError):
-                delete_cor(name, storage=storage)
+                delete_cor(ref, storage=storage)
 
-        self.assertTrue(storage.exists(name))
+        self.assertTrue(storage.exists(key))
 
     def test_inaccessible_path_is_not_reported_as_absent(self):
         class InaccessibleStorage(FileSystemStorage):
@@ -669,12 +757,14 @@ class CorDeletionTests(SimpleTestCase):
             location=Path(self.temporary_directory.name) / "inaccessible",
             base_url="",
         )
-        private_name = "student-private-registration.pdf"
+        private_key = f"{uuid.uuid4().hex}.pdf"
+        private_ref = encode_cor_ref("filesystem", private_key)
 
         with self.assertLogs("apps.servers.storage", level=logging.ERROR) as logs:
             with self.assertRaises(CorDeletionError) as raised:
-                delete_cor(private_name, storage=storage)
+                delete_cor(private_ref, storage=storage)
 
         self.assertIsInstance(raised.exception.__cause__, PermissionError)
-        self.assertNotIn(private_name, str(raised.exception))
-        self.assertNotIn(private_name, "\n".join(logs.output))
+        self.assertNotIn(private_key, str(raised.exception))
+        self.assertNotIn(private_ref, str(raised.exception))
+        self.assertNotIn(private_key, "\n".join(logs.output))

@@ -36,7 +36,19 @@ printed to the runserver console by the default email backend. Create a
 platform administrator with `python manage.py createsuperuser`; the admin is
 available at <http://127.0.0.1:8000/admin/>.
 
-Run the test suite with `python manage.py test`.
+Run Django checks and tests with the isolated local PostgreSQL settings:
+
+```powershell
+python manage.py check --settings=config.settings_test
+python manage.py makemigrations --check --dry-run --settings=config.settings_test
+python manage.py test --settings=config.settings_test
+```
+
+Do not run Django tests with the default `config.settings` module when it is
+configured for a remote database. The test settings require the dedicated
+`TEST_POSTGRES_*` variables, reject non-loopback hosts, and do not use the
+normal `POSTGRES_*` database credentials. Django creates and removes the
+configured test database, so its PostgreSQL role must have `CREATEDB`.
 
 ## Routes
 
@@ -96,19 +108,82 @@ private value and set `DJANGO_DEBUG=False` outside local development.
 | `POSTGRES_PASSWORD` | Empty | PostgreSQL password; keep private and out of Git |
 | `POSTGRES_HOST` | `127.0.0.1` | PostgreSQL server host |
 | `POSTGRES_PORT` | `5432` | PostgreSQL server port |
-| `POSTGRES_TEST_DB` | `curator_forum_test` | Separate PostgreSQL test database; must differ from `POSTGRES_DB` |
+| `POSTGRES_TEST_DB` | `curator_forum_test` | Test database name used by `config.settings`; do not use that module for tests against a remote host |
 | `POSTGRES_SSLMODE` | `verify-full` for remote hosts; unset for loopback | Explicit PostgreSQL TLS mode; production remote hosts require `verify-full` |
 | `POSTGRES_SSLROOTCERT` | Unset | Optional path to the CA certificate used by psycopg |
+| `TEST_POSTGRES_HOST` | None | Required test-only host; must be `localhost`, `127.0.0.1`, or `::1` |
+| `TEST_POSTGRES_PORT` | None | Required test-only PostgreSQL port |
+| `TEST_POSTGRES_DB` | None | Required dedicated test database name |
+| `TEST_POSTGRES_USER` | None | Required local test role with `CREATEDB` |
+| `TEST_POSTGRES_PASSWORD` | None | Required local test role password; keep private and out of Git |
 
 SQLite remains the default local database and the basic setup above requires no
 PostgreSQL server. To use PostgreSQL, explicitly set
 `DATABASE_ENGINE=postgresql` and configure `POSTGRES_DB`, `POSTGRES_USER`,
 `POSTGRES_PASSWORD`, `POSTGRES_HOST`, and `POSTGRES_PORT`. Configure
-`POSTGRES_TEST_DB` to a different database name; settings reject a collision
-before Django starts its test runner. Each test run may create and destroy its
-test database, so separate PostgreSQL test runs must not use the same test
-database concurrently. When CI jobs share a PostgreSQL service, assign a unique
-`POSTGRES_TEST_DB` to every workflow run/job.
+`POSTGRES_TEST_DB` to a different database name for the default settings.
+Automated tests must instead use
+`--settings=config.settings_test`, which reads only the required
+`TEST_POSTGRES_*` connection values and only permits a loopback host. Each
+test run may create and destroy its dedicated local test database, so separate
+runs must not use the same test database concurrently.
+
+`config.settings` registers a loopback-only test runner
+(`config.runners.LoopbackOnlyDiscoverRunner`). When tests are launched with the
+default settings module, Django refuses to create or destroy test databases
+unless every non-SQLite database host is `localhost`, `127.0.0.1`, or `::1`.
+Remote hosts (including managed Supabase endpoints) fail closed with a generic
+configuration error that directs you to `--settings=config.settings_test`.
+There is no environment-variable bypass. Non-test commands (`migrate`,
+`check`, `runserver`) are unaffected.
+
+### Configure the local test database on Windows
+
+Install PostgreSQL locally if it is not already installed, and start its
+service. For the PostgreSQL 18 installation used by this workspace, open a
+PowerShell session and connect as a local PostgreSQL administrator:
+
+```powershell
+& 'C:\Program Files\PostgreSQL\18\bin\psql.exe' `
+  --host=127.0.0.1 --port=5432 --username=postgres --dbname=postgres
+```
+
+At the `psql` prompt, create a non-superuser test role with permission to let
+Django create and remove its test database. Enter its password using psql's
+hidden prompt:
+
+```sql
+CREATE ROLE curator_test LOGIN CREATEDB;
+\password curator_test
+\q
+```
+
+If that role already exists, use
+`ALTER ROLE curator_test LOGIN CREATEDB;` instead of `CREATE ROLE`. Django
+creates `curator_forum_test` itself; do not manually create or drop that
+database. Set the test connection values in the ignored local `.env` file or
+in the current PowerShell process. To set the password without echoing it in
+PowerShell:
+
+```powershell
+$env:TEST_POSTGRES_HOST = '127.0.0.1'
+$env:TEST_POSTGRES_PORT = '5432'
+$env:TEST_POSTGRES_DB = 'curator_forum_test'
+$env:TEST_POSTGRES_USER = 'curator_test'
+$securePassword = Read-Host 'Local curator_test password' -AsSecureString
+$passwordPointer = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($securePassword)
+try {
+    $env:TEST_POSTGRES_PASSWORD = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($passwordPointer)
+}
+finally {
+    [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($passwordPointer)
+    $securePassword.Dispose()
+}
+```
+
+Then run the check and test commands above in that same PowerShell session.
+Use only a password created for the local test role; never copy Supabase
+credentials into `TEST_POSTGRES_*`.
 
 Remote PostgreSQL connections default to `sslmode=verify-full`. For a private
 or self-managed server, provide the trusted CA certificate path with

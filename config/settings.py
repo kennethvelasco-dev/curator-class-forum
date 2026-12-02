@@ -9,6 +9,8 @@ from django.core.exceptions import ImproperlyConfigured
 from django.utils.log import DEFAULT_LOGGING
 from dotenv import load_dotenv
 
+from config.storage_settings import build_cor_storage_config
+
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
@@ -52,21 +54,21 @@ if not math.isfinite(EMAIL_TIMEOUT) or EMAIL_TIMEOUT <= 0:
 DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", "Curator <noreply@localhost>")
 EMAIL_VERIFICATION_TOKEN_TTL = 24 * 60 * 60
 
-private_cor_storage_value = os.getenv("PRIVATE_COR_STORAGE_ROOT")
-if not private_cor_storage_value or not private_cor_storage_value.strip():
-    if not DEBUG:
-        raise ImproperlyConfigured(
-            "PRIVATE_COR_STORAGE_ROOT must be explicitly configured when "
-            "DJANGO_DEBUG=False."
-        )
-    private_cor_storage_root = BASE_DIR.parent / "private_cor_storage"
-else:
-    private_cor_storage_root = Path(private_cor_storage_value.strip()).expanduser()
-
-if not private_cor_storage_root.is_absolute():
-    private_cor_storage_root = BASE_DIR / private_cor_storage_root
-PRIVATE_COR_STORAGE_ROOT = private_cor_storage_root.resolve()
-
+cor_storage_config = build_cor_storage_config(os.environ, DEBUG, base_dir=BASE_DIR)
+PRIVATE_COR_STORAGE_ROOT = cor_storage_config.filesystem_root
+PRIVATE_COR_STORAGE_BACKEND = cor_storage_config.backend
+PRIVATE_COR_ALLOW_LEGACY_BARE_FS_REFS = (
+    cor_storage_config.allow_legacy_bare_fs_refs
+)
+SUPABASE_COR_BUCKET = cor_storage_config.supabase_bucket
+SUPABASE_S3_ENDPOINT = cor_storage_config.supabase_endpoint
+SUPABASE_S3_REGION = cor_storage_config.supabase_region
+SUPABASE_S3_ACCESS_KEY_ID = cor_storage_config.supabase_access_key_id
+SUPABASE_S3_SECRET_ACCESS_KEY = cor_storage_config.supabase_secret_access_key
+SUPABASE_S3_CONNECT_TIMEOUT = cor_storage_config.s3_connect_timeout
+SUPABASE_S3_READ_TIMEOUT = cor_storage_config.s3_read_timeout
+SUPABASE_S3_MAX_ATTEMPTS = cor_storage_config.s3_total_max_attempts
+SUPABASE_S3_DOWNLOAD_ATTEMPTS = cor_storage_config.s3_download_attempts
 
 # Application definition
 
@@ -107,6 +109,13 @@ for handler_name in ("console", "mail_admins"):
     LOGGING["handlers"][handler_name].setdefault("filters", []).append(
         "redact_verification_tokens"
     )
+# Prevent third-party S3 SDK loggers from emitting signed URLs or headers.
+for s3_logger_name in ("botocore", "boto3", "s3transfer"):
+    LOGGING["loggers"][s3_logger_name] = {
+        "handlers": ["console"],
+        "level": "WARNING",
+        "propagate": False,
+    }
 
 ROOT_URLCONF = "config.urls"
 
@@ -199,6 +208,10 @@ else:
     raise ImproperlyConfigured(
         "DATABASE_ENGINE must be either 'postgresql' or 'sqlite'."
     )
+
+# Refuse remote test database create/drop when using the default settings
+# module. Automated tests must use config.settings_test (local PostgreSQL).
+TEST_RUNNER = "config.runners.LoopbackOnlyDiscoverRunner"
 
 
 # Password validation

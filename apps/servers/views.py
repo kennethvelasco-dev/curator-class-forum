@@ -47,7 +47,12 @@ from apps.servers.services.server_requests import (
 )
 from apps.servers.services.roles import change_member_role
 from apps.servers.services.transfer import transfer_presidency
-from apps.servers.storage import delete_cor, get_cor_storage
+from apps.servers.storage import (
+    delete_cor,
+    get_cor_storage,
+    read_cor_to_spool,
+    save_cor,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -89,6 +94,57 @@ def _delete_failed_submission_upload(storage, file_name):
     return False
 
 
+def _serve_buffered_cor_response(
+    cor_ref,
+    *,
+    filename,
+    inline,
+    log_context,
+):
+    """Buffer the private CoR object before starting the HTTP response."""
+    try:
+        spool = read_cor_to_spool(cor_ref)
+    except FileNotFoundError:
+        raise Http404 from None
+    except Exception as error:
+        logger.error(
+            "Private %s CoR access failed (exception type %s).",
+            log_context,
+            type(error).__name__,
+        )
+        return HttpResponse(
+            "We could not retrieve this document. Please try again later.",
+            status=503,
+        )
+
+    try:
+        if inline:
+            response = FileResponse(spool, content_type="application/pdf")
+            response["Content-Disposition"] = f'inline; filename="{filename}"'
+            response["Cache-Control"] = "private, no-store"
+            return response
+        return FileResponse(
+            spool,
+            as_attachment=True,
+            filename=filename,
+            content_type="application/pdf",
+            headers={
+                "Cache-Control": "private, no-store",
+            },
+        )
+    except Exception as error:
+        spool.close()
+        logger.error(
+            "Private %s CoR response creation failed (exception type %s).",
+            log_context,
+            type(error).__name__,
+        )
+        return HttpResponse(
+            "We could not retrieve this document. Please try again later.",
+            status=503,
+        )
+
+
 @verified_required
 @require_http_methods(["GET", "POST"])
 def server_request(request):
@@ -110,7 +166,7 @@ def server_request(request):
     uploaded_file = form.cleaned_data["cor_file"]
     try:
         storage = get_cor_storage()
-        stored_file = storage.save(uploaded_file.name, uploaded_file)
+        stored_file = save_cor(uploaded_file, storage=storage)
     except Exception as error:
         logger.error(
             "Private CoR storage failed during server-request submission "
@@ -195,7 +251,7 @@ def join_request(request):
     uploaded_file = form.cleaned_data["cor_file"]
     try:
         storage = get_cor_storage()
-        stored_file = storage.save(uploaded_file.name, uploaded_file)
+        stored_file = save_cor(uploaded_file, storage=storage)
     except Exception as error:
         logger.error(
             "Private CoR storage failed during join-request submission "
@@ -342,27 +398,11 @@ def join_request_cor(request, request_id):
     if not request_obj.cor_file:
         raise Http404
 
-    try:
-        document = get_cor_storage().open(request_obj.cor_file, "rb")
-    except FileNotFoundError:
-        raise Http404 from None
-    except Exception as error:
-        logger.error(
-            "Private join-request CoR access failed (exception type %s).",
-            type(error).__name__,
-        )
-        return HttpResponse(
-            "We could not retrieve this document. Please try again later.",
-            status=503,
-        )
-
-    return FileResponse(
-        document,
-        as_attachment=True,
+    return _serve_buffered_cor_response(
+        request_obj.cor_file,
         filename="join-request-cor.pdf",
-        headers={
-            "Cache-Control": "private, no-store",
-        },
+        inline=False,
+        log_context="join-request",
     )
 
 
@@ -472,26 +512,12 @@ def server_request_cor(request, request_id):
     if not request_obj.cor_file:
         raise Http404
 
-    try:
-        document = get_cor_storage().open(request_obj.cor_file, "rb")
-    except FileNotFoundError:
-        raise Http404 from None
-    except Exception as error:
-        logger.error(
-            "Private CoR access failed (exception type %s).",
-            type(error).__name__,
-        )
-        return HttpResponse(
-            "We could not retrieve this document. Please try again later.",
-            status=503,
-        )
-
-    response = FileResponse(document, content_type="application/pdf")
-    response["Content-Disposition"] = (
-        'inline; filename="server-request-cor.pdf"'
+    return _serve_buffered_cor_response(
+        request_obj.cor_file,
+        filename="server-request-cor.pdf",
+        inline=True,
+        log_context="server-request",
     )
-    response["Cache-Control"] = "private, no-store"
-    return response
 
 
 @verified_required
