@@ -128,6 +128,15 @@ Automated tests must instead use
 test run may create and destroy its dedicated local test database, so separate
 runs must not use the same test database concurrently.
 
+`config.settings` registers a loopback-only test runner
+(`config.runners.LoopbackOnlyDiscoverRunner`). When tests are launched with the
+default settings module, Django refuses to create or destroy test databases
+unless every non-SQLite database host is `localhost`, `127.0.0.1`, or `::1`.
+Remote hosts (including managed Supabase endpoints) fail closed with a generic
+configuration error that directs you to `--settings=config.settings_test`.
+There is no environment-variable bypass. Non-test commands (`migrate`,
+`check`, `runserver`) are unaffected.
+
 ### Configure the local test database on Windows
 
 Install PostgreSQL locally if it is not already installed, and start its

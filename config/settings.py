@@ -209,6 +209,10 @@ else:
         "DATABASE_ENGINE must be either 'postgresql' or 'sqlite'."
     )
 
+# Refuse remote test database create/drop when using the default settings
+# module. Automated tests must use config.settings_test (local PostgreSQL).
+TEST_RUNNER = "config.runners.LoopbackOnlyDiscoverRunner"
+
 
 # Password validation
 # https://docs.djangoproject.com/en/5.2/ref/settings/#auth-password-validators

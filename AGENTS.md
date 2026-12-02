@@ -219,6 +219,12 @@ Never state that a PR is merged unless GitHub confirms it.
 
 ## 10. Required checks and test discipline
 
+Always run automated tests with `--settings=config.settings_test`. The default
+`config.settings` module installs a loopback-only test runner that refuses to
+create or drop test databases on non-loopback hosts (including remote Supabase
+endpoints). There is no bypass. Use the dedicated local `TEST_POSTGRES_*`
+database only.
+
 Run the narrowest relevant tests first, then the full suite when appropriate:
 
 ```powershell
@@ -226,6 +232,7 @@ python manage.py check --settings=config.settings_test
 python manage.py makemigrations --check --dry-run --settings=config.settings_test
 python manage.py test apps.servers --settings=config.settings_test
 python manage.py test --settings=config.settings_test
+python manage.py test config.test_runners --settings=config.settings_test
 ```
 
 Also verify:

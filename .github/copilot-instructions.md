@@ -230,6 +230,10 @@ Suggested commit prefixes:
 
 After implementing a feature, run relevant tests.
 
+Always run automated tests with `--settings=config.settings_test`. The default
+settings module refuses remote test-database create/drop via
+`config.runners.LoopbackOnlyDiscoverRunner`; there is no bypass.
+
 At minimum, verify:
 
 ```powershell
