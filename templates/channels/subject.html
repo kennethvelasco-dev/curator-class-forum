@@ -49,6 +49,7 @@
             <a href="{% url 'announcements:feed' server.pk %}">
                 View all server announcements
             </a>
+            · <a href="{% url 'channels:calendar' server.pk %}">Class Calendar</a>
         </p>
     </div>
     {% if can_edit %}

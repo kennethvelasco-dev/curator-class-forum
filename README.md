@@ -57,8 +57,10 @@ Run the test suite with `python manage.py test`.
 - `/servers/admin/server-requests/` — active staff review pending server
   requests; decisions are submitted to
   `/servers/admin/server-requests/<request-id>/decision/`
+- `/channels/<server_id>/calendar/` — read-only month/week calendar for
+  announcements in the viewer's accessible subject channels
 - `/servers/`, `/channels/`, `/discussions/`, `/announcements/`, and
-  `/moderation/` — mounted app namespaces; other endpoints are not implemented yet
+  `/moderation/` — mounted app namespaces; not all endpoints are implemented
 - `/admin/` — Django administration
 
 The server-request route is available to verified users. Other server

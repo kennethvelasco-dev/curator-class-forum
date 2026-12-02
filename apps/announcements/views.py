@@ -9,6 +9,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_http_methods
 
 from apps.accounts.decorators import verified_required
+from apps.announcements.calendar import sync_calendar_event
 from apps.announcements.forms import AnnouncementForm
 from apps.announcements.models import Announcement
 from apps.announcements.pagination import paginate_announcement_feed
@@ -88,6 +89,8 @@ def create_announcement(request, server_id):
                                 "This submission could not be processed. "
                                 "Please reload the form and try again.",
                             )
+                        else:
+                            sync_calendar_event(announcement=existing)
                     else:
                         announcement = form.save(commit=False)
                         announcement.subject_channel = channel
@@ -123,6 +126,8 @@ def create_announcement(request, server_id):
                                 "This submission could not be processed. "
                                 "Please reload the form and try again.",
                             )
+                        else:
+                            sync_calendar_event(announcement=announcement)
 
             except ValidationError as exc:
                 for field, errors in exc.message_dict.items():

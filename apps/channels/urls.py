@@ -10,6 +10,11 @@ app_name = "channels"
 
 urlpatterns = [
     path(
+        "<int:server_id>/calendar/",
+        views.calendar_view,
+        name="calendar",
+    ),
+    path(
         "<int:server_id>/rules/",
         views.rules_channel,
         name="rules",
