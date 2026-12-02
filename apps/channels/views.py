@@ -244,29 +244,21 @@ def subject_channel(request, server_id, channel_id):
     announcement_page = paginate_announcement_feed(
         announcements,
         request.GET.get("announcement_page", "1"),
+        scope="subject:{}:{}".format(server.pk, channel.pk),
+        cursor_value=request.GET.get("announcement_cursor"),
+        page_param="announcement_page",
+        cursor_param="announcement_cursor",
+        preserved_params={
+            "page": page_number,
+            "snapshot": snapshot_token,
+        },
     )
     announcement_pagination = {
         "number": announcement_page.number,
         "has_previous": announcement_page.has_previous(),
         "has_next": announcement_page.has_next(),
-        "previous_url": "?" + urlencode(
-            {
-                "page": page_number,
-                "snapshot": snapshot_token,
-                "announcement_page": announcement_page.previous_page_number(),
-            }
-        )
-        if announcement_page.has_previous()
-        else "",
-        "next_url": "?" + urlencode(
-            {
-                "page": page_number,
-                "snapshot": snapshot_token,
-                "announcement_page": announcement_page.next_page_number(),
-            }
-        )
-        if announcement_page.has_next()
-        else "",
+        "previous_url": announcement_page.previous_url,
+        "next_url": announcement_page.next_url,
     }
     return render(
         request,

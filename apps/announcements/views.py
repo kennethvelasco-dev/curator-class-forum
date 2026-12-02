@@ -293,32 +293,33 @@ def announcement_feed(request, server_id):
             subject_channel__server=server,
         )
         .select_related("author", "subject_channel")
-        .order_by(
-            "subject_channel__name",
-            "subject_channel__slug",
-            "subject_channel_id",
-            "-created_at",
-            "-pk",
-        )
+        .order_by("-created_at", "-pk")
     )
     feed_page = paginate_announcement_feed(
         announcements,
         request.GET.get("page", "1"),
+        scope="server:{}".format(server.pk),
+        cursor_value=request.GET.get("cursor"),
     )
 
-    groups = []
+    groups_by_subject = {}
     for announcement in feed_page.object_list:
-        if (
-            not groups
-            or groups[-1]["subject"].pk != announcement.subject_channel_id
-        ):
-            groups.append(
-                {
-                    "subject": announcement.subject_channel,
-                    "announcements": [],
-                }
-            )
-        groups[-1]["announcements"].append(announcement)
+        group = groups_by_subject.setdefault(
+            announcement.subject_channel_id,
+            {
+                "subject": announcement.subject_channel,
+                "announcements": [],
+            },
+        )
+        group["announcements"].append(announcement)
+    groups = sorted(
+        groups_by_subject.values(),
+        key=lambda group: (
+            group["subject"].name,
+            group["subject"].slug,
+            group["subject"].pk,
+        ),
+    )
 
     return render(
         request,
@@ -368,6 +369,8 @@ def channel_announcements(request, server_id, channel_id):
     announcement_page = paginate_announcement_feed(
         announcements,
         request.GET.get("page", "1"),
+        scope="subject:{}:{}".format(server.pk, channel.pk),
+        cursor_value=request.GET.get("cursor"),
     )
 
     return render(

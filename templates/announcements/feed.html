@@ -37,13 +37,13 @@
     {% if feed_page.has_other_pages %}
     <nav class="pagination" aria-label="Announcement pagination">
         {% if feed_page.has_previous %}
-        <a href="?page={{ feed_page.previous_page_number }}" rel="prev">Previous</a>
+        <a href="{{ feed_page.previous_url }}" rel="prev">Previous</a>
         {% else %}
         <span aria-disabled="true">Previous</span>
         {% endif %}
         <span>Page {{ feed_page.number }}</span>
         {% if feed_page.has_next %}
-        <a href="?page={{ feed_page.next_page_number }}" rel="next">Next</a>
+        <a href="{{ feed_page.next_url }}" rel="next">Next</a>
         {% else %}
         <span aria-disabled="true">Next</span>
         {% endif %}

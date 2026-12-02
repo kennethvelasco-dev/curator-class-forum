@@ -8,6 +8,7 @@ from urllib.parse import parse_qs, urlparse
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
+from django.core import signing
 from django.db import IntegrityError, OperationalError, connection, transaction
 from django.test import TestCase
 from django.urls import reverse
@@ -16,6 +17,7 @@ from django.utils import timezone
 from apps.announcements import services as announcement_services
 from apps.announcements.forms import AnnouncementForm
 from apps.announcements.models import Announcement, AnnouncementTag, ClassStatus
+from apps.announcements.pagination import ANNOUNCEMENT_CURSOR_SALT
 from apps.channels.models import Channel, ChannelType
 from apps.discussions.models import Thread
 from apps.servers.models import (
@@ -56,6 +58,27 @@ class AnnouncementArticleParser(HTMLParser):
     def handle_endtag(self, tag):
         if tag == "article":
             self.current_article_id = None
+
+
+class AnnouncementPaginationLinkParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.in_subject_announcement_pagination = False
+        self.links = {}
+
+    def handle_starttag(self, tag, attrs):
+        attributes = dict(attrs)
+        if tag == "nav":
+            self.in_subject_announcement_pagination = (
+                attributes.get("aria-label")
+                == "Subject announcement pagination"
+            )
+        elif self.in_subject_announcement_pagination and tag == "a":
+            self.links[attributes.get("rel")] = attributes.get("href")
+
+    def handle_endtag(self, tag):
+        if tag == "nav":
+            self.in_subject_announcement_pagination = False
 
 
 class AnnouncementFormTests(TestCase):
@@ -511,6 +534,9 @@ class AnnouncementPublishingTests(TestCase):
         )
         self.create_published_announcement(title="Computer Science notice")
         self.create_published_announcement(
+            title="Second Computer Science notice",
+        )
+        self.create_published_announcement(
             channel=algebra,
             title="Algebra notice",
         )
@@ -523,8 +549,22 @@ class AnnouncementPublishingTests(TestCase):
             [group["subject"].name for group in response.context["groups"]],
             ["Algebra", "Computer Science"],
         )
+        self.assertEqual(len(response.context["groups"]), 2)
+        computer_science_group = next(
+            group
+            for group in response.context["groups"]
+            if group["subject"] == self.channel
+        )
+        self.assertCountEqual(
+            [
+                announcement.title
+                for announcement in computer_science_group["announcements"]
+            ],
+            ["Computer Science notice", "Second Computer Science notice"],
+        )
         self.assertContains(response, "Algebra notice")
         self.assertContains(response, "Computer Science notice")
+        self.assertContains(response, "Second Computer Science notice")
         self.assertNotContains(response, "Biology")
 
     def test_student_central_feed_only_shows_approved_subjects(self):
@@ -641,8 +681,8 @@ class AnnouncementPublishingTests(TestCase):
 
         first_page = self.client.get(self.announcement_feed_url())
         second_page = self.client.get(
-            self.announcement_feed_url(),
-            {"page": "2"},
+            self.announcement_feed_url()
+            + first_page.context["feed_page"].next_url
         )
 
         self.assertEqual(first_page.status_code, 200)
@@ -659,6 +699,13 @@ class AnnouncementPublishingTests(TestCase):
         self.assertEqual(
             self.client.get(
                 self.announcement_feed_url(),
+                {"page": "2"},
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.get(
+                self.announcement_feed_url(),
                 {"page": "3"},
             ).status_code,
             404,
@@ -670,6 +717,149 @@ class AnnouncementPublishingTests(TestCase):
             ).status_code,
             404,
         )
+
+    def test_central_feed_cursor_rejects_reuse_with_a_different_page(self):
+        for index in range(21):
+            self.create_published_announcement(title=f"Cursor notice {index:02}")
+        self.client.force_login(self.officer)
+
+        first_page = self.client.get(self.announcement_feed_url())
+        self.assertEqual(first_page.status_code, 200)
+        cursor = parse_qs(
+            urlparse(first_page.context["feed_page"].next_url).query
+        )["cursor"][0]
+        response = self.client.get(
+            self.announcement_feed_url(),
+            {"page": "3", "cursor": cursor},
+        )
+
+        self.assertEqual(response.status_code, 404)
+
+    def test_central_feed_cursor_rejects_missing_invalid_or_tampered_page(self):
+        for index in range(21):
+            self.create_published_announcement(title=f"Cursor notice {index:02}")
+        self.client.force_login(self.officer)
+
+        first_page = self.client.get(self.announcement_feed_url())
+        self.assertEqual(first_page.status_code, 200)
+        cursor = parse_qs(
+            urlparse(first_page.context["feed_page"].next_url).query
+        )["cursor"][0]
+        payload = signing.loads(cursor, salt=ANNOUNCEMENT_CURSOR_SALT)
+        invalid_payloads = []
+        missing_page = payload.copy()
+        missing_page.pop("page")
+        invalid_payloads.append(("missing", missing_page))
+        invalid_page = payload.copy()
+        invalid_page["page"] = "2"
+        invalid_payloads.append(("invalid", invalid_page))
+
+        for label, invalid_cursor_payload in invalid_payloads:
+            with self.subTest(page_value=label):
+                invalid_cursor = signing.dumps(
+                    invalid_cursor_payload,
+                    salt=ANNOUNCEMENT_CURSOR_SALT,
+                    compress=True,
+                )
+                response = self.client.get(
+                    self.announcement_feed_url(),
+                    {"page": "2", "cursor": invalid_cursor},
+                )
+                self.assertEqual(response.status_code, 404)
+
+        signed_payload, signature = cursor.rsplit(":", 1)
+        tampered_signature = (
+            "A" if signature[0] != "A" else "B"
+        ) + signature[1:]
+        tampered_cursor = "{}:{}".format(
+            signed_payload,
+            tampered_signature,
+        )
+        response = self.client.get(
+            self.announcement_feed_url(),
+            {"page": "2", "cursor": tampered_cursor},
+        )
+        self.assertEqual(response.status_code, 404)
+
+    def test_central_feed_cursor_survives_publish_move_and_delete(self):
+        original_announcements = [
+            self.create_published_announcement(title=f"Notice {index:02}")
+            for index in range(25)
+        ]
+        fixed_time = timezone.now()
+        Announcement.objects.filter(
+            pk__in=[item.pk for item in original_announcements],
+        ).update(created_at=fixed_time)
+        original_ids = list(
+            Announcement.objects.filter(subject_channel=self.channel)
+            .order_by("-created_at", "-pk")
+            .values_list("pk", flat=True)
+        )
+        self.client.force_login(self.officer)
+
+        first_page = self.client.get(self.announcement_feed_url())
+        self.assertEqual(first_page.status_code, 200)
+        self.assertTrue(first_page.context["feed_page"].has_next())
+
+        moved_announcement = first_page.context["feed_page"].object_list[0]
+        deleted_announcement = first_page.context["feed_page"].object_list[1]
+        later_subject = Channel.objects.create(
+            server=self.server,
+            name="Zoology",
+            slug="BIO101",
+            subject_code="BIO101",
+            channel_type=ChannelType.SUBJECT,
+        )
+        Announcement.objects.filter(pk=moved_announcement.pk).update(
+            subject_channel=later_subject,
+        )
+        Announcement.objects.filter(pk=deleted_announcement.pk).delete()
+        self.create_published_announcement(title="Newer announcement")
+
+        second_page = self.client.get(
+            self.announcement_feed_url()
+            + first_page.context["feed_page"].next_url
+        )
+
+        self.assertEqual(second_page.status_code, 200)
+        self.assertEqual(
+            [announcement.pk for announcement in second_page.context["feed_page"].object_list],
+            original_ids[20:],
+        )
+
+    def test_previous_cursor_on_page_one_does_not_expose_another_previous_page(self):
+        for index in range(21):
+            self.create_published_announcement(title=f"Boundary notice {index:02}")
+        self.client.force_login(self.officer)
+
+        first_page = self.client.get(self.announcement_feed_url())
+        self.assertEqual(first_page.status_code, 200)
+        second_page = self.client.get(
+            self.announcement_feed_url()
+            + first_page.context["feed_page"].next_url
+        )
+        self.assertEqual(second_page.status_code, 200)
+        self.assertEqual(second_page.context["feed_page"].number, 2)
+        self.assertTrue(second_page.context["feed_page"].has_previous())
+        self.assertTrue(second_page.context["feed_page"].previous_url)
+
+        announcement_data = self.announcement_data()
+        announcement_data["title"] = "New announcement after page load"
+        publish_response = self.client.post(self.url, announcement_data)
+        self.assertRedirects(publish_response, self.channel_announcements_url())
+        self.assertEqual(Announcement.objects.count(), 22)
+
+        page_one = self.client.get(
+            self.announcement_feed_url()
+            + second_page.context["feed_page"].previous_url
+        )
+        feed_page = page_one.context["feed_page"]
+
+        self.assertEqual(page_one.status_code, 200)
+        self.assertEqual(feed_page.number, 1)
+        self.assertFalse(feed_page.has_previous())
+        self.assertEqual(feed_page.previous_url, "")
+        self.assertNotContains(page_one, 'rel="prev"')
 
     def test_subject_page_shows_announcement_without_creating_a_duplicate(self):
         announcement = self.create_published_announcement()
@@ -708,18 +898,53 @@ class AnnouncementPublishingTests(TestCase):
         self.assertContains(response, "Student-visible update")
 
     def test_subject_page_announcement_pagination_is_independent(self):
-        for index in range(21):
-            self.create_published_announcement(title=f"Subject notice {index:02}")
+        announcements = [
+            self.create_published_announcement(
+                title=f"Subject notice {index:02}",
+            )
+            for index in range(21)
+        ]
+        Announcement.objects.filter(
+            pk__in=[announcement.pk for announcement in announcements],
+        ).update(created_at=timezone.now())
         self.client.force_login(self.officer)
 
+        first_page = self.client.get(self.subject_page_url())
         response = self.client.get(
-            self.subject_page_url(),
-            {"announcement_page": "2"},
+            self.subject_page_url()
+            + first_page.context["announcement_pagination"]["next_url"]
         )
 
+        self.assertEqual(first_page.status_code, 200)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.context["pagination"]["number"], 1)
         self.assertEqual(response.context["announcement_page"].number, 2)
+        self.assertContains(response, "Subject notice 00")
+        self.assertNotContains(response, "Subject notice 20")
+
+    def test_subject_feed_cursor_rejects_reuse_with_a_different_page(self):
+        for index in range(21):
+            self.create_published_announcement(title=f"Cursor notice {index:02}")
+        self.client.force_login(self.officer)
+
+        first_page = self.client.get(self.subject_page_url())
+        self.assertEqual(first_page.status_code, 200)
+        query = parse_qs(
+            urlparse(
+                first_page.context["announcement_pagination"]["next_url"]
+            ).query
+        )
+        response = self.client.get(
+            self.subject_page_url(),
+            {
+                "page": query["page"][0],
+                "snapshot": query["snapshot"][0],
+                "announcement_page": "3",
+                "announcement_cursor": query["announcement_cursor"][0],
+            },
+        )
+
+        self.assertEqual(response.status_code, 404)
 
     def test_announcement_pagination_urls_preserve_discussion_page_and_snapshot(self):
         for index in range(41):
@@ -737,36 +962,45 @@ class AnnouncementPublishingTests(TestCase):
         initial_response = self.client.get(self.subject_page_url())
         snapshot = initial_response.context["pagination"]["snapshot"]
 
+        discussion_page_two = self.client.get(
+            self.subject_page_url()
+            + initial_response.context["pagination"]["next_url"]
+        )
         response = self.client.get(
-            self.subject_page_url(),
-            {
-                "page": "2",
-                "snapshot": snapshot,
-                "announcement_page": "2",
-            },
+            self.subject_page_url()
+            + discussion_page_two.context["announcement_pagination"][
+                "next_url"
+            ]
         )
 
+        self.assertEqual(discussion_page_two.status_code, 200)
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.context["pagination"]["number"], 2)
         self.assertEqual(response.context["announcement_page"].number, 2)
+        parser = AnnouncementPaginationLinkParser()
+        parser.feed(response.content.decode())
         for key, expected_announcement_page in (
-            ("previous_url", "1"),
-            ("next_url", "3"),
+            ("prev", "1"),
+            ("next", "3"),
         ):
             with self.subTest(pagination_link=key):
+                self.assertIn(key, parser.links)
                 query = parse_qs(
-                    urlparse(
-                        response.context["announcement_pagination"][key]
-                    ).query
+                    urlparse(parser.links[key]).query
                 )
                 self.assertEqual(
-                    query,
-                    {
-                        "page": ["2"],
-                        "snapshot": [snapshot],
-                        "announcement_page": [expected_announcement_page],
-                    },
+                    query["page"],
+                    ["2"],
                 )
+                self.assertEqual(
+                    query["snapshot"],
+                    [snapshot],
+                )
+                self.assertEqual(
+                    query["announcement_page"],
+                    [expected_announcement_page],
+                )
+                self.assertTrue(query["announcement_cursor"][0])
 
     def test_unenrolled_student_cannot_read_subject_page_announcements(self):
         self.create_published_announcement()
