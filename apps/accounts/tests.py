@@ -31,7 +31,14 @@ from apps.accounts.forms import (
 from apps.accounts.logging import RedactVerificationTokenFilter
 from apps.accounts.models import EmailVerificationToken, PendingRegistration, User
 from apps.accounts.tokens import issue_email_verification_token
-from apps.servers.models import Membership, MembershipRole, MembershipStatus, Server
+from apps.channels.models import Channel, ChannelType
+from apps.servers.models import (
+    Membership,
+    MembershipRole,
+    MembershipStatus,
+    MembershipSubject,
+    Server,
+)
 
 
 REGISTRATION_DOMAIN = "iskolarngbayan.pup.edu.ph"
@@ -768,6 +775,121 @@ class AccountDashboardTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Join a class server")
         self.assertNotContains(response, "Review join requests")
+
+    def test_member_without_accessible_subjects_can_follow_announcements_link(self):
+        user = self.create_user()
+        server = Server.objects.create(name="CS 101", slug="cs-101")
+        Membership.objects.create(
+            user=user,
+            server=server,
+            role=MembershipRole.STUDENT,
+            status=MembershipStatus.ACTIVE,
+        )
+        Channel.objects.create(
+            server=server,
+            name="Announcements",
+            slug="announcements",
+            channel_type=ChannelType.ANNOUNCEMENTS,
+        )
+        self.client.force_login(user)
+
+        dashboard_response = self.client.get(reverse("accounts:dashboard"))
+        feed_url = reverse("announcements:feed", args=[server.pk])
+        self.assertEqual(dashboard_response.status_code, 200)
+        self.assertEqual(
+            dashboard_response.context["accessible_channels"].filter(
+                channel_type=ChannelType.SUBJECT,
+            ).count(),
+            0,
+        )
+        self.assertContains(dashboard_response, f'href="{feed_url}"')
+
+        feed_response = self.client.get(feed_url)
+
+        self.assertEqual(feed_response.status_code, 200)
+
+    def test_dashboard_hides_announcements_link_for_inaccessible_server(self):
+        user = self.create_user()
+        inaccessible_server = Server.objects.create(
+            name="Inaccessible Class",
+            slug="inaccessible-class",
+        )
+        Channel.objects.create(
+            server=inaccessible_server,
+            name="Announcements",
+            slug="announcements",
+            channel_type=ChannelType.ANNOUNCEMENTS,
+        )
+        active_server = Server.objects.create(
+            name="Member Class",
+            slug="member-class",
+        )
+        Membership.objects.create(
+            user=user,
+            server=active_server,
+            role=MembershipRole.STUDENT,
+            status=MembershipStatus.ACTIVE,
+        )
+        self.client.force_login(user)
+
+        response = self.client.get(reverse("accounts:dashboard"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(
+            response,
+            reverse("announcements:feed", args=[inaccessible_server.pk]),
+        )
+        self.assertNotContains(response, "Announcements")
+
+    def test_member_dashboard_keeps_subject_and_rules_links(self):
+        user = self.create_user()
+        server = Server.objects.create(name="CS 101", slug="cs-101")
+        membership = Membership.objects.create(
+            user=user,
+            server=server,
+            role=MembershipRole.STUDENT,
+            status=MembershipStatus.ACTIVE,
+        )
+        Channel.objects.create(
+            server=server,
+            name="Announcements",
+            slug="announcements",
+            channel_type=ChannelType.ANNOUNCEMENTS,
+        )
+        Channel.objects.create(
+            server=server,
+            name="Rules",
+            slug="rules",
+            channel_type=ChannelType.RULES,
+        )
+        subject = Channel.objects.create(
+            server=server,
+            name="Computer Science",
+            slug="CS101",
+            subject_code="CS101",
+            channel_type=ChannelType.SUBJECT,
+        )
+        MembershipSubject.objects.create(
+            membership=membership,
+            subject_code="CS101",
+        )
+        self.client.force_login(user)
+
+        response = self.client.get(reverse("accounts:dashboard"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(
+            response,
+            f'href="{reverse("announcements:feed", args=[server.pk])}"',
+        )
+        self.assertContains(
+            response,
+            f'href="{reverse("channels:rules", args=[server.pk])}"',
+        )
+        self.assertContains(
+            response,
+            f'href="{reverse("channels:subject", args=[server.pk, subject.pk])}"',
+        )
 
     def test_dashboard_shows_join_review_link_to_active_president(self):
         user = self.create_user()

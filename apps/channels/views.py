@@ -17,6 +17,8 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_http_methods
 
 from apps.accounts.decorators import verified_required
+from apps.announcements.models import Announcement
+from apps.announcements.pagination import paginate_announcement_feed
 from apps.channels.forms import (
     SubjectChannelEditForm,
     SubjectChannelForm,
@@ -62,10 +64,19 @@ def _feed_snapshot(token):
     return snapshot, token
 
 
-def _feed_page_url(page_number, snapshot_token):
-    return "?{}".format(
-        urlencode({"page": page_number, "snapshot": snapshot_token})
-    )
+def _feed_page_url(
+    page_number,
+    snapshot_token,
+    *,
+    announcement_page=None,
+    announcement_cursor=None,
+):
+    params = {"page": page_number, "snapshot": snapshot_token}
+    if announcement_page is not None:
+        params["announcement_page"] = announcement_page
+        if announcement_cursor:
+            params["announcement_cursor"] = announcement_cursor
+    return "?{}".format(urlencode(params))
 
 
 def _lock_channel_management_access(user, server_id):
@@ -220,16 +231,53 @@ def subject_channel(request, server_id, channel_id):
         "has_other_pages": page_number > 1 or has_next,
         "has_previous": page_number > 1,
         "previous_url": (
-            _feed_page_url(page_number - 1, snapshot_token)
+            _feed_page_url(
+                page_number - 1,
+                snapshot_token,
+                announcement_page=request.GET.get("announcement_page"),
+                announcement_cursor=request.GET.get("announcement_cursor"),
+            )
             if page_number > 1
             else ""
         ),
         "has_next": has_next,
         "next_url": (
-            _feed_page_url(page_number + 1, snapshot_token)
+            _feed_page_url(
+                page_number + 1,
+                snapshot_token,
+                announcement_page=request.GET.get("announcement_page"),
+                announcement_cursor=request.GET.get("announcement_cursor"),
+            )
             if has_next
             else ""
         ),
+    }
+    announcements = (
+        Announcement.objects.filter(
+            subject_channel=channel,
+            subject_channel__server=server,
+        )
+        .select_related("author", "subject_channel")
+        .order_by("-created_at", "-pk")
+    )
+    announcement_page = paginate_announcement_feed(
+        announcements,
+        request.GET.get("announcement_page", "1"),
+        scope="subject:{}:{}".format(server.pk, channel.pk),
+        cursor_value=request.GET.get("announcement_cursor"),
+        page_param="announcement_page",
+        cursor_param="announcement_cursor",
+        preserved_params={
+            "page": page_number,
+            "snapshot": snapshot_token,
+        },
+    )
+    announcement_pagination = {
+        "number": announcement_page.number,
+        "has_previous": announcement_page.has_previous(),
+        "has_next": announcement_page.has_next(),
+        "previous_url": announcement_page.previous_url,
+        "next_url": announcement_page.next_url,
     }
     return render(
         request,
@@ -240,6 +288,8 @@ def subject_channel(request, server_id, channel_id):
             "can_edit": can_view_server_member_list(request.user, server),
             "thread_items": thread_items,
             "pagination": pagination,
+            "announcement_page": announcement_page,
+            "announcement_pagination": announcement_pagination,
         },
     )
 

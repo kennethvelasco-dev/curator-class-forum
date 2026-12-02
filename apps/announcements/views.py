@@ -11,6 +11,7 @@ from django.views.decorators.http import require_GET, require_http_methods
 from apps.accounts.decorators import verified_required
 from apps.announcements.forms import AnnouncementForm
 from apps.announcements.models import Announcement
+from apps.announcements.pagination import paginate_announcement_feed
 from apps.announcements.services import (
     StaleAnnouncementEdit,
     edit_announcement as edit_announcement_service,
@@ -21,7 +22,10 @@ from apps.announcements.services import (
 from apps.channels.models import Channel, ChannelType
 from apps.servers.models import Server
 from apps.servers.permissions import can_view_server_member_list
-from apps.servers.services.access import user_can_access_channel
+from apps.servers.services.access import (
+    get_accessible_channels_for_user,
+    user_can_access_channel,
+)
 
 
 @never_cache
@@ -261,6 +265,81 @@ def _render_announcement_edit_form(
 @never_cache
 @verified_required
 @require_GET
+def announcement_feed(request, server_id):
+    """Show accessible server announcements grouped by subject."""
+    server = get_object_or_404(
+        Server,
+        pk=server_id,
+        is_active=True,
+    )
+    announcement_channel = get_object_or_404(
+        Channel,
+        server=server,
+        channel_type=ChannelType.ANNOUNCEMENTS,
+    )
+    if not request.user.is_active or not user_can_access_channel(
+        request.user,
+        announcement_channel,
+    ):
+        raise Http404
+
+    accessible_subjects = get_accessible_channels_for_user(
+        request.user,
+        server,
+    ).filter(channel_type=ChannelType.SUBJECT)
+    announcements = (
+        Announcement.objects.filter(
+            subject_channel__in=accessible_subjects,
+            subject_channel__server=server,
+        )
+        .select_related("author", "subject_channel")
+        .order_by("-created_at", "-pk")
+    )
+    feed_page = paginate_announcement_feed(
+        announcements,
+        request.GET.get("page", "1"),
+        scope="server:{}".format(server.pk),
+        cursor_value=request.GET.get("cursor"),
+    )
+
+    groups_by_subject = {}
+    for announcement in feed_page.object_list:
+        group = groups_by_subject.setdefault(
+            announcement.subject_channel_id,
+            {
+                "subject": announcement.subject_channel,
+                "announcements": [],
+            },
+        )
+        group["announcements"].append(announcement)
+    groups = sorted(
+        groups_by_subject.values(),
+        key=lambda group: (
+            group["subject"].name,
+            group["subject"].slug,
+            group["subject"].pk,
+        ),
+    )
+
+    return render(
+        request,
+        "announcements/feed.html",
+        {
+            "server": server,
+            "announcement_channel": announcement_channel,
+            "groups": groups,
+            "feed_page": feed_page,
+            "can_manage_announcements": (
+                request.user.is_active
+                and can_view_server_member_list(request.user, server)
+            ),
+        },
+    )
+
+
+@never_cache
+@verified_required
+@require_GET
 def channel_announcements(request, server_id, channel_id):
     """Display announcements in a subject channel the user can access."""
 
@@ -280,8 +359,18 @@ def channel_announcements(request, server_id, channel_id):
         raise Http404
 
     announcements = (
-        Announcement.objects.filter(subject_channel=channel)
-        .select_related("author")
+        Announcement.objects.filter(
+            subject_channel=channel,
+            subject_channel__server=server,
+        )
+        .select_related("author", "subject_channel")
+        .order_by("-created_at", "-pk")
+    )
+    announcement_page = paginate_announcement_feed(
+        announcements,
+        request.GET.get("page", "1"),
+        scope="subject:{}:{}".format(server.pk, channel.pk),
+        cursor_value=request.GET.get("cursor"),
     )
 
     return render(
@@ -290,7 +379,7 @@ def channel_announcements(request, server_id, channel_id):
         {
             "server": server,
             "channel": channel,
-            "announcements": announcements,
+            "announcement_page": announcement_page,
             "can_edit_announcements": (
                 request.user.is_active
                 and can_view_server_member_list(request.user, server)

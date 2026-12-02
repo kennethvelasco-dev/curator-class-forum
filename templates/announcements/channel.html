@@ -19,71 +19,30 @@
             {% endfor %}
         {% endif %}
 
-        {% if announcements %}
-            {% for announcement in announcements %}
-                <article class="announcement-card" id="announcement-{{ announcement.pk }}">
-                    <p class="eyebrow">
-                        {{ announcement.get_tag_display }}
-                    </p>
-
-                    <h2>{{ announcement.title }}</h2>
-
-                    <p>
-                        {{ announcement.body|linebreaksbr }}
-                    </p>
-
-                    <p>
-                        <strong>Posted by:</strong>
-                        {{ announcement.author.full_name }}
-                    </p>
-
-                    <p class="announcement-timestamp">
-                        <strong>Posted:</strong>
-                        <time datetime="{{ announcement.created_at|date:'c' }}">
-                            {{ announcement.created_at|date:"M j, Y, g:i A" }}
-                        </time>
-                        {% if announcement.is_edited %}
-                            <span class="announcement-edited">(Edited)</span>
-                        {% endif %}
-                    </p>
-
-                    {% if can_edit_announcements %}
-                        <p class="announcement-actions">
-                            <a href="{% url 'announcements:edit' server_id=server.pk announcement_id=announcement.pk %}">
-                                Edit
-                            </a>
-                        </p>
-                    {% endif %}
-
-                    <p>
-                        <strong>Date:</strong>
-                        {{ announcement.event_date|date:"M j, Y" }}
-                    </p>
-
-                    <p>
-                        <strong>Time:</strong>
-                        {{ announcement.event_time|time:"g:i A" }}
-                    </p>
-
-                    {% if announcement.class_status %}
-                        <p>
-                            <strong>Class Status:</strong>
-                            {{ announcement.get_class_status_display }}
-                        </p>
-                    {% endif %}
-
-                    {% if announcement.location_or_link %}
-                        <p>
-                            <strong>Location or Link:</strong>
-                            {{ announcement.location_or_link }}
-                        </p>
-                    {% endif %}
-                </article>
+        {% if announcement_page %}
+            {% for announcement in announcement_page %}
+                {% include "announcements/_announcement_card.html" with server=server announcement=announcement can_manage=can_edit_announcements %}
             {% endfor %}
         {% else %}
             <p class="account-intro">
                 No announcements have been published in this subject channel yet.
             </p>
+        {% endif %}
+
+        {% if announcement_page.has_other_pages %}
+            <nav class="pagination" aria-label="Announcement pagination">
+                {% if announcement_page.has_previous %}
+                    <a href="{{ announcement_page.previous_url }}" rel="prev">Previous</a>
+                {% else %}
+                    <span aria-disabled="true">Previous</span>
+                {% endif %}
+                <span>Page {{ announcement_page.number }}</span>
+                {% if announcement_page.has_next %}
+                    <a href="{{ announcement_page.next_url }}" rel="next">Next</a>
+                {% else %}
+                    <span aria-disabled="true">Next</span>
+                {% endif %}
+            </nav>
         {% endif %}
     </div>
 </section>

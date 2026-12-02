@@ -72,6 +72,10 @@
                                         <a href="{% url 'channels:rules' active_server.pk %}">
                                             {{ channel.name }}
                                         </a>
+                                    {% elif channel.channel_type == "announcements" %}
+                                        <a href="{% url 'announcements:feed' active_server.pk %}">
+                                            {{ channel.name }}
+                                        </a>
                                     {% elif channel.channel_type == "subject" %}
                                         <a href="{% url 'channels:subject' active_server.pk channel.pk %}">
                                             {{ channel.name }}

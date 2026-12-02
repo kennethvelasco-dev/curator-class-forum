@@ -45,6 +45,11 @@
         <p class="muted">
             Welcome to {{ channel.name }}.
         </p>
+        <p>
+            <a href="{% url 'announcements:feed' server.pk %}">
+                View all server announcements
+            </a>
+        </p>
     </div>
     {% if can_edit %}
         <p>
@@ -53,6 +58,31 @@
             </a>
         </p>
     {% endif %}
+
+    <section class="announcement-group subject-announcements">
+        <h2>Announcements for {{ channel.name }}</h2>
+        {% for announcement in announcement_page %}
+            {% include "announcements/_announcement_card.html" with server=server announcement=announcement can_manage=can_edit %}
+        {% empty %}
+        <p class="muted">No announcements for this subject yet.</p>
+        {% endfor %}
+        {% if announcement_pagination.has_previous or announcement_pagination.has_next %}
+        <nav class="pagination" aria-label="Subject announcement pagination">
+            {% if announcement_pagination.has_previous %}
+            <a href="{{ announcement_pagination.previous_url }}" rel="prev">Previous</a>
+            {% else %}
+            <span aria-disabled="true">Previous</span>
+            {% endif %}
+            <span>Page {{ announcement_pagination.number }}</span>
+            {% if announcement_pagination.has_next %}
+            <a href="{{ announcement_pagination.next_url }}" rel="next">Next</a>
+            {% else %}
+            <span aria-disabled="true">Next</span>
+            {% endif %}
+        </nav>
+        {% endif %}
+    </section>
+
     <a href="{% url 'channels:create_thread' server.pk channel.pk %}" class="button">
         Start a Thread
     </a>
