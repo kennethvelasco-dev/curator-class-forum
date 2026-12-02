@@ -277,6 +277,299 @@ class CalendarSynchronizationTests(CalendarFixtureMixin, TestCase):
         self.assertEqual(CalendarEvent.objects.count(), 1)
 
 
+class CalendarEditWorkflowTests(CalendarFixtureMixin, TestCase):
+    def setUp(self):
+        super().setUp()
+        self.client.force_login(self.user)
+        self.calendar_url = reverse(
+            "channels:calendar",
+            kwargs={"server_id": self.server.pk},
+        )
+
+    def edit_url(self, announcement):
+        return reverse(
+            "announcements:edit",
+            kwargs={
+                "server_id": self.server.pk,
+                "announcement_id": announcement.pk,
+            },
+        )
+
+    def edit_data(self, announcement, version_token, **overrides):
+        values = {
+            "submission_id": str(uuid.uuid4()),
+            "version_token": version_token,
+            "subject_channel": announcement.subject_channel_id,
+            "title": announcement.title,
+            "body": announcement.body,
+            "tag": announcement.tag,
+            "class_status": announcement.class_status,
+            "event_date": announcement.event_date.isoformat(),
+            "event_time": announcement.event_time.strftime("%H:%M"),
+            "location_or_link": announcement.location_or_link,
+        }
+        values.update(overrides)
+        return values
+
+    def edit_form_version_token(self, announcement):
+        response = self.client.get(self.edit_url(announcement))
+        self.assertEqual(response.status_code, 200)
+        return response.context["version_token"]
+
+    def submit_edit(self, announcement, **overrides):
+        version_token = self.edit_form_version_token(announcement)
+        return self.client.post(
+            self.edit_url(announcement),
+            self.edit_data(announcement, version_token, **overrides),
+        )
+
+    def calendar_day_events(self, response, event_date):
+        day = next(
+            day for day in response.context["days"]
+            if day["date"] == event_date
+        )
+        return day["events"]
+
+    def test_calendar_displays_edited_announcement_on_its_new_date(self):
+        announcement = self.make_announcement()
+        event = sync_calendar_event(announcement=announcement)
+
+        edit_response = self.submit_edit(
+            announcement,
+            title="Updated Quiz",
+            event_date="2026-12-17",
+            event_time="11:15",
+            location_or_link="Room 402",
+        )
+
+        self.assertEqual(edit_response.status_code, 302)
+        announcement.refresh_from_db()
+        event.refresh_from_db()
+        self.assertEqual(event.announcement_id, announcement.pk)
+        self.assertEqual(announcement.title, "Updated Quiz")
+        self.assertEqual(announcement.event_date, date(2026, 12, 17))
+        self.assertEqual(announcement.event_time, time(11, 15))
+        self.assertEqual(announcement.location_or_link, "Room 402")
+
+        calendar_response = self.client.get(
+            self.calendar_url,
+            {"view": "month", "date": "2026-12-01"},
+        )
+
+        self.assertEqual(calendar_response.status_code, 200)
+        self.assertEqual(
+            [item.pk for item in self.calendar_day_events(
+                calendar_response,
+                date(2026, 12, 10),
+            )],
+            [],
+        )
+        self.assertEqual(
+            [item.pk for item in self.calendar_day_events(
+                calendar_response,
+                date(2026, 12, 17),
+            )],
+            [event.pk],
+        )
+        self.assertContains(calendar_response, "Updated Quiz")
+        self.assertContains(calendar_response, "11:15 AM")
+        self.assertContains(calendar_response, "Room 402")
+        self.assertNotContains(calendar_response, "Upcoming Quiz")
+        self.assertNotContains(calendar_response, "Room 201")
+
+    def test_editing_not_held_to_held_restores_same_calendar_event(self):
+        announcement = self.make_announcement(
+            tag=AnnouncementTag.CLASS_STATUS,
+            class_status=ClassStatus.NOT_HELD,
+        )
+        event = sync_calendar_event(announcement=announcement)
+        event_id = event.pk
+        self.assertEqual(event.status, CalendarEvent.Status.CANCELLED)
+        self.assertIsNotNone(event.cancelled_at)
+
+        response = self.submit_edit(
+            announcement,
+            class_status=ClassStatus.HELD,
+        )
+
+        self.assertEqual(response.status_code, 302)
+        announcement.refresh_from_db()
+        event.refresh_from_db()
+        self.assertEqual(announcement.class_status, ClassStatus.HELD)
+        self.assertEqual(event.pk, event_id)
+        self.assertEqual(event.status, CalendarEvent.Status.SCHEDULED)
+        self.assertIsNone(event.cancelled_at)
+
+    def test_editing_not_held_to_rescheduled_restores_same_calendar_event(self):
+        announcement = self.make_announcement(
+            tag=AnnouncementTag.CLASS_STATUS,
+            class_status=ClassStatus.NOT_HELD,
+        )
+        event = sync_calendar_event(announcement=announcement)
+        event_id = event.pk
+        self.assertEqual(event.status, CalendarEvent.Status.CANCELLED)
+        self.assertIsNotNone(event.cancelled_at)
+
+        response = self.submit_edit(
+            announcement,
+            class_status=ClassStatus.RESCHEDULED,
+            event_date="2026-12-17",
+            event_time="11:15",
+        )
+
+        self.assertEqual(response.status_code, 302)
+        announcement.refresh_from_db()
+        event.refresh_from_db()
+        self.assertEqual(announcement.class_status, ClassStatus.RESCHEDULED)
+        self.assertEqual(announcement.event_date, date(2026, 12, 17))
+        self.assertEqual(announcement.event_time, time(11, 15))
+        self.assertEqual(event.pk, event_id)
+        self.assertEqual(event.status, CalendarEvent.Status.SCHEDULED)
+        self.assertIsNone(event.cancelled_at)
+
+    def test_editing_scheduled_event_to_not_held_cancels_same_calendar_event(self):
+        announcement = self.make_announcement(
+            tag=AnnouncementTag.CLASS_STATUS,
+            class_status=ClassStatus.HELD,
+        )
+        event = sync_calendar_event(announcement=announcement)
+        event_id = event.pk
+        self.assertEqual(event.status, CalendarEvent.Status.SCHEDULED)
+        self.assertIsNone(event.cancelled_at)
+
+        response = self.submit_edit(
+            announcement,
+            class_status=ClassStatus.NOT_HELD,
+        )
+
+        self.assertEqual(response.status_code, 302)
+        announcement.refresh_from_db()
+        event.refresh_from_db()
+        self.assertEqual(announcement.class_status, ClassStatus.NOT_HELD)
+        self.assertEqual(event.pk, event_id)
+        self.assertEqual(event.status, CalendarEvent.Status.CANCELLED)
+        self.assertIsNotNone(event.cancelled_at)
+
+    def test_stale_edit_leaves_announcement_and_calendar_unchanged(self):
+        announcement = self.make_announcement()
+        event = sync_calendar_event(announcement=announcement)
+        stale_token = self.edit_form_version_token(announcement)
+
+        winning_response = self.client.post(
+            self.edit_url(announcement),
+            self.edit_data(
+                announcement,
+                stale_token,
+                title="Winning edit",
+                event_date="2026-12-17",
+                event_time="11:15",
+                location_or_link="Room 402",
+            ),
+        )
+        self.assertEqual(winning_response.status_code, 302)
+
+        announcement.refresh_from_db()
+        event.refresh_from_db()
+        announcement_before_stale = (
+            announcement.title,
+            announcement.event_date,
+            announcement.event_time,
+            announcement.location_or_link,
+            announcement.subject_channel_id,
+            announcement.class_status,
+        )
+        event_before_stale = (
+            event.pk,
+            event.announcement_id,
+            event.status,
+            event.cancelled_at,
+        )
+
+        stale_response = self.client.post(
+            self.edit_url(announcement),
+            self.edit_data(
+                announcement,
+                stale_token,
+                title="Rejected stale edit",
+                event_date="2026-12-24",
+                event_time="14:00",
+                location_or_link="Room 999",
+            ),
+        )
+
+        self.assertEqual(stale_response.status_code, 200)
+        self.assertContains(stale_response, "changed after you opened it")
+        announcement.refresh_from_db()
+        event.refresh_from_db()
+        self.assertEqual(
+            (
+                announcement.title,
+                announcement.event_date,
+                announcement.event_time,
+                announcement.location_or_link,
+                announcement.subject_channel_id,
+                announcement.class_status,
+            ),
+            announcement_before_stale,
+        )
+        self.assertEqual(
+            (
+                event.pk,
+                event.announcement_id,
+                event.status,
+                event.cancelled_at,
+            ),
+            event_before_stale,
+        )
+        self.assertEqual(CalendarEvent.objects.count(), 1)
+
+    def test_sync_failure_after_event_mutation_rolls_back_edit_and_event(self):
+        announcement = self.make_announcement(
+            tag=AnnouncementTag.CLASS_STATUS,
+            class_status=ClassStatus.HELD,
+        )
+        event = sync_calendar_event(announcement=announcement)
+        event_id = event.pk
+        version_token = self.edit_form_version_token(announcement)
+        original_sync = sync_calendar_event
+
+        def sync_then_raise(*, announcement, using=None):
+            mutated_event = original_sync(
+                announcement=announcement,
+                using=using,
+            )
+            self.assertEqual(
+                mutated_event.status,
+                CalendarEvent.Status.CANCELLED,
+            )
+            self.assertIsNotNone(mutated_event.cancelled_at)
+            raise RuntimeError("Simulated failure after calendar mutation.")
+
+        with patch(
+            "apps.announcements.services.sync_calendar_event",
+            side_effect=sync_then_raise,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "after calendar mutation"):
+                self.client.post(
+                    self.edit_url(announcement),
+                    self.edit_data(
+                        announcement,
+                        version_token,
+                        title="Uncommitted cancellation",
+                        class_status=ClassStatus.NOT_HELD,
+                    ),
+                )
+
+        announcement.refresh_from_db()
+        event.refresh_from_db()
+        self.assertEqual(announcement.title, "Upcoming Quiz")
+        self.assertEqual(announcement.class_status, ClassStatus.HELD)
+        self.assertEqual(event.pk, event_id)
+        self.assertEqual(event.status, CalendarEvent.Status.SCHEDULED)
+        self.assertIsNone(event.cancelled_at)
+        self.assertEqual(CalendarEvent.objects.count(), 1)
+
+
 class AnnouncementCalendarCreationTests(CalendarFixtureMixin, TestCase):
     def setUp(self):
         super().setUp()
@@ -336,6 +629,30 @@ class AnnouncementCalendarCreationTests(CalendarFixtureMixin, TestCase):
         self.assertEqual(second.status_code, 302)
         self.assertEqual(Announcement.objects.count(), 1)
         self.assertEqual(CalendarEvent.objects.count(), 1)
+
+    def test_sync_failure_after_event_creation_rolls_back_publication(self):
+        original_sync = sync_calendar_event
+
+        def sync_then_raise(*, announcement, using=None):
+            event = original_sync(
+                announcement=announcement,
+                using=using,
+            )
+            self.assertIsNotNone(event)
+            self.assertTrue(
+                CalendarEvent.objects.filter(pk=event.pk).exists()
+            )
+            raise RuntimeError("Simulated failure after event creation.")
+
+        with patch(
+            "apps.announcements.views.sync_calendar_event",
+            side_effect=sync_then_raise,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "after event creation"):
+                self.client.post(self.create_url, self.announcement_data())
+
+        self.assertEqual(Announcement.objects.count(), 0)
+        self.assertEqual(CalendarEvent.objects.count(), 0)
 
 
 class CalendarViewTests(CalendarFixtureMixin, TestCase):
