@@ -3,6 +3,7 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlsplit
+import uuid
 
 from django.contrib.auth import get_user_model
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -12,7 +13,13 @@ from django.urls import reverse
 from pypdf import PdfWriter
 
 from apps.servers.models import RequestStatus, ServerRequest
-from apps.servers.storage import CorDeletionError, delete_cor, get_cor_storage
+from apps.servers.storage import (
+    CorDeletionError,
+    delete_cor,
+    get_cor_storage,
+    parse_cor_ref,
+    save_cor,
+)
 from apps.servers.validators import MAX_COR_FILE_SIZE
 
 
@@ -102,22 +109,21 @@ class ServerRequestViewTests(TestCase):
         self.assertEqual(request_obj.proposed_section, "3A")
 
         storage = get_cor_storage()
-        self.assertTrue(storage.exists(request_obj.cor_file))
+        self.assertTrue(request_obj.cor_file.startswith("fs:"))
+        parsed_ref = parse_cor_ref(request_obj.cor_file)
+        self.assertTrue(storage.exists(parsed_ref.key))
         with self.assertRaisesMessage(
             ValueError,
             "Private CoR files do not have public URLs.",
         ):
-            storage.url(request_obj.cor_file)
+            storage.url(parsed_ref.key)
         self.assertNotIn("://", request_obj.cor_file)
         self.assertNotContains(response, request_obj.cor_file)
         self.assertNotContains(response, str(storage.location))
         self.assertContains(response, "mask or block out your personal contact number")
 
     def test_only_active_staff_can_retrieve_a_private_cor(self):
-        stored_key = get_cor_storage().save(
-            "registration.pdf",
-            make_upload(),
-        )
+        stored_key = save_cor(make_upload())
         request_obj = ServerRequest.objects.create(
             requester=self.user,
             proposed_name="Computer Science",
@@ -160,10 +166,7 @@ class ServerRequestViewTests(TestCase):
         self.assertNotIn(self.storage_dir.name, response["Content-Disposition"])
 
     def test_staff_can_retrieve_cor_for_pending_request(self):
-        stored_key = get_cor_storage().save(
-            "registration.pdf",
-            make_upload(),
-        )
+        stored_key = save_cor(make_upload())
         request_obj = ServerRequest.objects.create(
             requester=self.user,
             proposed_name="Computer Science",
@@ -250,7 +253,7 @@ class ServerRequestViewTests(TestCase):
         request_obj = ServerRequest.objects.create(
             requester=self.user,
             proposed_name="Computer Science",
-            cor_file="private/missing.pdf",
+            cor_file=f"fs:{uuid.uuid4().hex}.pdf",
         )
         admin_user = User.objects.create_user(
             email="admin@example.com",
@@ -327,9 +330,12 @@ class ServerRequestViewTests(TestCase):
             "FailingStorage",
             (),
             {
-                "save": lambda self, name, uploaded_file: (
+                "get_available_name": lambda self, name, max_length=None: (
+                    f"{uuid.uuid4().hex}.pdf"
+                ),
+                "save": lambda self, name, uploaded_file, max_length=None: (
                     _raise_storage_error(sensitive_detail)
-                )
+                ),
             },
         )()
 

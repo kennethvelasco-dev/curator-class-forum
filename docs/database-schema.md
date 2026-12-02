@@ -103,7 +103,7 @@ All user relationships below reference `settings.AUTH_USER_MODEL`. The models us
 | `proposed_name` | CharField(255) | No | Requested class or program name |
 | `proposed_section` | CharField(64) | No | Defaults to `""` |
 | `status` | CharField(20) | No | Pending, approved, or rejected; defaults to pending |
-| `cor_file` | CharField(255) | Yes | Private-storage key only |
+| `cor_file` | CharField(255) | Yes | Private backend-qualified storage reference (`fs:<uuid>.pdf` or `s3:<uuid>.pdf`), never a public URL |
 | `cor_cleanup_status` | CharField(16) | No | `not_required`, `pending`, `processing`, or `complete`; defaults to `not_required` |
 | `cor_cleanup_attempts` | PositiveIntegerField | No | Number of durably reserved cleanup attempts; defaults to `0` |
 | `cor_cleanup_last_attempt_at` | DateTimeField | Yes | Time the latest cleanup attempt was durably reserved |
@@ -145,7 +145,7 @@ All user relationships below reference `settings.AUTH_USER_MODEL`. The models us
 | `server` | FK to Server | No | `CASCADE`; related name `join_requests` |
 | `student_number` | CharField(64) | No | Collected for the join request |
 | `status` | CharField(20) | No | Pending, approved, or rejected; defaults to pending |
-| `cor_file` | CharField(255) | Yes | Private-storage key only |
+| `cor_file` | CharField(255) | Yes | Private backend-qualified storage reference (`fs:<uuid>.pdf` or `s3:<uuid>.pdf`), never a public URL |
 | `cor_cleanup_status` | CharField(16) | No | `not_required`, `pending`, `processing`, or `complete`; defaults to `not_required` |
 | `cor_cleanup_attempts` | PositiveIntegerField | No | Number of durably reserved cleanup attempts; defaults to `0` |
 | `cor_cleanup_last_attempt_at` | DateTimeField | Yes | Time the latest cleanup attempt was durably reserved |
@@ -312,6 +312,25 @@ python manage.py cleanup_pending_cor_files
 python manage.py cleanup_pending_cor_files --limit 100
 python manage.py cleanup_pending_cor_files --dry-run
 ```
+
+## CoR storage-reference contract
+
+`ServerRequest.cor_file` and `JoinRequest.cor_file` store a private,
+backend-qualified storage reference (maximum 255 characters), never a public or
+signed URL:
+
+- `fs:<32-hex-uuid>.pdf` routes strictly to local private filesystem storage
+  (`PrivateCorStorage`).
+- `s3:<32-hex-uuid>.pdf` routes strictly to private Supabase S3 storage
+  (`SupabaseCorStorage`).
+
+`PRIVATE_COR_STORAGE_BACKEND` controls only where **new** uploads are written.
+Existing records route by their stored prefix without silent cross-backend
+fallback. Legacy bare UUID references without a prefix are rejected by default
+and routed to filesystem storage only when `PRIVATE_COR_ALLOW_LEGACY_BARE_FS_REFS=True`
+is explicitly enabled after auditing database provenance. See
+[cor-storage-operations.md](cor-storage-operations.md) for backend configuration,
+audit queries, and operational rollback constraints.
 
 `--limit` is global across both request types, and selection alternates fairly
 between them using the most recently attempted model as the round-robin cursor.

@@ -19,7 +19,7 @@ from apps.servers.models import (
     RequestStatus,
     Server,
 )
-from apps.servers.storage import delete_cor, get_cor_storage
+from apps.servers.storage import delete_cor, get_cor_storage, parse_cor_ref, save_cor
 from apps.servers.validators import MAX_COR_FILE_SIZE
 
 
@@ -134,13 +134,15 @@ class JoinRequestViewTests(TestCase):
             ["CS 201 - 2-1", "MTH 101 - A"],
         )
         storage = get_cor_storage()
-        self.assertTrue(storage.exists(request.cor_file))
+        self.assertTrue(request.cor_file.startswith("fs:"))
+        parsed_ref = parse_cor_ref(request.cor_file)
+        self.assertTrue(storage.exists(parsed_ref.key))
         self.assertNotIn("://", request.cor_file)
         with self.assertRaisesMessage(
             ValueError,
             "Private CoR files do not have public URLs.",
         ):
-            storage.url(request.cor_file)
+            storage.url(parsed_ref.key)
         self.assertNotContains(response, request.cor_file)
 
     def test_inactive_server_and_invalid_subject_or_student_number_are_rejected(self):
@@ -219,7 +221,8 @@ class JoinRequestViewTests(TestCase):
         self.assertEqual(JoinRequest.objects.count(), 0)
         delete.assert_called_once()
         stored_key = delete.call_args.args[0]
-        self.assertFalse(get_cor_storage().exists(stored_key))
+        self.assertTrue(stored_key.startswith("fs:"))
+        self.assertFalse(get_cor_storage().exists(parse_cor_ref(stored_key).key))
         self.assertNotContains(response, stored_key, status_code=503)
         self.assertNotContains(
             response,
@@ -420,7 +423,7 @@ class JoinRequestPresidentViewTests(TestCase):
 
     def test_authorized_president_can_access_pending_cor_only(self):
         storage = get_cor_storage()
-        key = storage.save("registration.pdf", make_upload())
+        key = save_cor(make_upload(), storage=storage)
         self.request.cor_file = key
         self.request.save(update_fields=("cor_file",))
         cor_url = reverse(
@@ -459,7 +462,7 @@ class JoinRequestPresidentViewTests(TestCase):
         self.assertEqual(self.client.get(cor_url).status_code, 404)
 
     def test_decided_request_cor_is_not_accessible(self):
-        key = get_cor_storage().save("registration.pdf", make_upload())
+        key = save_cor(make_upload())
         self.request.cor_file = key
         self.request.save(update_fields=("cor_file",))
         self.request.status = RequestStatus.REJECTED

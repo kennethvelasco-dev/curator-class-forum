@@ -304,7 +304,7 @@ before the decision has been safely recorded.
 -   [ ] Fix failures caused by Sprint 2 changes before marking the issue
     complete.
 
-**Required command:** `python manage.py test apps.servers`
+**Required command:** `python manage.py test apps.servers --settings=config.settings_test`
 
 The issue's acceptance criterion calls for all Sprint 2 workflows to
 pass, including file-system assertions and role/permission tests.
@@ -505,10 +505,10 @@ Activate the virtual environment if it is not already active:
 Run the relevant checks:
 
 ``` powershell
-python manage.py check
-python manage.py makemigrations --check --dry-run
-python manage.py test apps.servers
-python manage.py test
+python manage.py check --settings=config.settings_test
+python manage.py makemigrations --check --dry-run --settings=config.settings_test
+python manage.py test apps.servers --settings=config.settings_test
+python manage.py test --settings=config.settings_test
 git diff --check
 git status
 ```

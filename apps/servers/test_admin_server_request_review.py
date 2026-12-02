@@ -34,6 +34,8 @@ from apps.servers.storage import (
     CorDeletionError,
     CorDeletionResult,
     get_cor_storage,
+    parse_cor_ref,
+    save_cor,
 )
 
 
@@ -72,9 +74,9 @@ class AdminServerRequestReviewTests(TestCase):
 
         self.storage = get_cor_storage()
 
-        self.stored_cor = self.storage.save(
-            "registration.pdf",
-            ContentFile(b"%PDF private CoR content"),
+        self.stored_cor = save_cor(
+            ContentFile(b"%PDF private CoR content", name="registration.pdf"),
+            storage=self.storage,
         )
 
         self.request_obj = ServerRequest.objects.create(
@@ -402,9 +404,8 @@ class AdminServerRequestCleanupTests(TransactionTestCase):
             full_name="Platform Admin",
             is_staff=True,
         )
-        self.stored_cor = get_cor_storage().save(
-            "registration.pdf",
-            ContentFile(b"%PDF private CoR content"),
+        self.stored_cor = save_cor(
+            ContentFile(b"%PDF private CoR content", name="registration.pdf")
         )
         self.request_obj = ServerRequest.objects.create(
             requester=self.requester,
@@ -592,11 +593,12 @@ class AdminServerRequestPhysicalDeletionTests(TransactionTestCase):
         )
 
     def test_approval_physically_deletes_cor_file(self):
-        cor_name = self.storage.save(
-            "registration.pdf",
-            ContentFile(b"%PDF-1.4 CoR content for approval"),
+        cor_name = save_cor(
+            ContentFile(b"%PDF-1.4 CoR content for approval", name="registration.pdf"),
+            storage=self.storage,
         )
-        self.assertTrue(self.storage.exists(cor_name))
+        cor_key = parse_cor_ref(cor_name).key
+        self.assertTrue(self.storage.exists(cor_key))
 
         request_obj = self.create_request(cor_file=cor_name)
 
@@ -618,18 +620,19 @@ class AdminServerRequestPhysicalDeletionTests(TransactionTestCase):
             request_obj.cor_cleanup_status,
             CorCleanupStatus.COMPLETE,
         )
-        self.assertFalse(self.storage.exists(cor_name))
+        self.assertFalse(self.storage.exists(cor_key))
 
         self.assertEqual(Server.objects.count(), 1)
         self.assertEqual(Membership.objects.count(), 1)
         self.assertEqual(Channel.objects.count(), 3)
 
     def test_rejection_physically_deletes_cor_file(self):
-        cor_name = self.storage.save(
-            "registration.pdf",
-            ContentFile(b"%PDF-1.4 CoR content for rejection"),
+        cor_name = save_cor(
+            ContentFile(b"%PDF-1.4 CoR content for rejection", name="registration.pdf"),
+            storage=self.storage,
         )
-        self.assertTrue(self.storage.exists(cor_name))
+        cor_key = parse_cor_ref(cor_name).key
+        self.assertTrue(self.storage.exists(cor_key))
 
         request_obj = self.create_request(cor_file=cor_name)
 
@@ -651,7 +654,7 @@ class AdminServerRequestPhysicalDeletionTests(TransactionTestCase):
             request_obj.cor_cleanup_status,
             CorCleanupStatus.COMPLETE,
         )
-        self.assertFalse(self.storage.exists(cor_name))
+        self.assertFalse(self.storage.exists(cor_key))
 
         self.assertEqual(Server.objects.count(), 0)
         self.assertEqual(Membership.objects.count(), 0)
