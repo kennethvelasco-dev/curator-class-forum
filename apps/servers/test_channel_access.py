@@ -719,7 +719,7 @@ class MigrationBackfillTests(TransactionTestCase):
         migrate_from_targets = [
             t
             for t in current_targets
-            if t[0] not in ("channels", "announcements")
+            if t[0] not in ("channels", "announcements", "notifications")
         ]
         migrate_from_targets.append(("channels", "0001_initial"))
 
@@ -776,7 +776,7 @@ class MigrationBackfillTests(TransactionTestCase):
         from_targets = [
             t
             for t in leaf
-            if t[0] not in ("channels", "announcements")
+            if t[0] not in ("channels", "announcements", "notifications")
         ] + [("channels", "0001_initial")]
         try:
             MigrationExecutor(connection).migrate(from_targets)
@@ -800,7 +800,7 @@ class MigrationBackfillTests(TransactionTestCase):
         migrate_from_targets = [
             t
             for t in current_targets
-            if t[0] not in ("channels", "announcements")
+            if t[0] not in ("channels", "announcements", "notifications")
         ]
         migrate_from_targets.append(("channels", "0001_initial"))
 
@@ -832,7 +832,11 @@ class MigrationBackfillTests(TransactionTestCase):
             migrate_to_targets = [
                 t
                 for t in current_targets
-                if t[0] not in ("channels", "announcements")
+                if t[0] not in (
+                    "channels",
+                    "announcements",
+                    "notifications",
+                )
             ]
             migrate_to_targets.append(
                 ("channels", "0002_channel_subject_code_and_more")
@@ -924,7 +928,7 @@ class MigrationBackfillTests(TransactionTestCase):
         migrate_from_targets = [
             t
             for t in current_targets
-            if t[0] not in ("channels", "announcements")
+            if t[0] not in ("channels", "announcements", "notifications")
         ]
         migrate_from_targets.append(("channels", "0001_initial"))
 
@@ -958,7 +962,11 @@ class MigrationBackfillTests(TransactionTestCase):
             migrate_to_targets = [
                 t
                 for t in current_targets
-                if t[0] not in ("channels", "announcements")
+                if t[0] not in (
+                    "channels",
+                    "announcements",
+                    "notifications",
+                )
             ]
             migrate_to_targets.append(
                 ("channels", "0002_channel_subject_code_and_more")

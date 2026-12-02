@@ -10,6 +10,7 @@ from apps.channels.models import Channel, ChannelType
 from apps.discussions.anonymity.models import ThreadAlias
 from apps.discussions.anonymity.service import AliasAllocationError
 from apps.discussions.models import Reply, Thread
+from apps.notifications.models import Notification
 from apps.servers.models import (
     Membership,
     MembershipRole,
@@ -75,6 +76,10 @@ class ThreadReplyWorkflowTests(TestCase):
         self.assertRedirects(response, self.url)
         reply = Reply.objects.get(thread=self.thread)
         self.assertEqual(reply.author, self.member)
+        notification = Notification.objects.get(reply=reply)
+        self.assertEqual(notification.user, self.author)
+        self.assertFalse(notification.is_read)
+        self.assertEqual(notification.target_url, self.url)
         page = self.client.get(self.url)
         self.assertEqual(page.context["reply_count"], 1)
         self.assertContains(page, "Show replies (1)")
@@ -106,6 +111,40 @@ class ThreadReplyWorkflowTests(TestCase):
         self.assertRedirects(first_response, self.url)
         self.assertRedirects(retry_response, self.url)
         self.assertEqual(Reply.objects.filter(thread=self.thread).count(), 1)
+        self.assertEqual(
+            Notification.objects.filter(reply__thread=self.thread).count(),
+            1,
+        )
+
+    def test_reply_notifies_thread_owner_and_prior_reply_authors_only(self):
+        first_response = self.client.post(
+            self.url,
+            self.reply_data("First participant reply"),
+        )
+        self.assertRedirects(first_response, self.url)
+        first_reply = Reply.objects.get(body="First participant reply")
+        first_notification = Notification.objects.get(reply=first_reply)
+        self.assertEqual(first_notification.user, self.author)
+
+        self.client.force_login(self.author)
+        second_response = self.client.post(
+            self.url,
+            self.reply_data("Thread author's reply"),
+        )
+
+        self.assertRedirects(second_response, self.url)
+        second_reply = Reply.objects.get(body="Thread author's reply")
+        second_notifications = Notification.objects.filter(reply=second_reply)
+        self.assertEqual(
+            set(second_notifications.values_list("user_id", flat=True)),
+            {self.member.pk},
+        )
+        notification = second_notifications.get()
+        self.assertEqual(notification.reply_id, second_reply.pk)
+        self.assertEqual(notification.target_url, self.url)
+        self.assertFalse(notification.is_read)
+        self.assertNotIn(self.author.full_name, notification.message)
+        self.assertNotIn(self.author.email, notification.message)
 
     def test_reply_form_renders_a_hidden_submission_key(self):
         response = self.client.get(self.url)
@@ -125,6 +164,14 @@ class ThreadReplyWorkflowTests(TestCase):
 
         self.assertEqual(response.status_code, 404)
         self.assertFalse(Reply.objects.filter(body="Access revoked").exists())
+        self.assertEqual(Notification.objects.count(), 0)
+
+    def test_invalid_reply_does_not_create_notification(self):
+        response = self.client.post(self.url, self.reply_data(""))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(Reply.objects.filter(thread=self.thread).exists())
+        self.assertEqual(Notification.objects.count(), 0)
 
     def test_alias_capacity_error_is_recoverable_and_does_not_save_reply(self):
         with mock.patch(
@@ -199,6 +246,7 @@ class ThreadReplyWorkflowTests(TestCase):
         self.assertEqual(get_response.status_code, 404)
         self.assertEqual(post_response.status_code, 404)
         self.assertFalse(Reply.objects.filter(body="Unauthorized").exists())
+        self.assertEqual(Notification.objects.count(), 0)
 
     def test_anonymous_reply_author_sees_the_same_pseudonym(self):
         self.client.post(

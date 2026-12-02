@@ -17,6 +17,7 @@ from apps.announcements.models import (
     CalendarEvent,
     ClassStatus,
 )
+from apps.announcements.signals import announcement_calendar_sync_requested
 from apps.announcements.services import (
     edit_announcement,
     make_announcement_version_token,
@@ -248,7 +249,7 @@ class CalendarSynchronizationTests(CalendarFixtureMixin, TestCase):
         )
 
         with patch(
-            "apps.announcements.services.sync_calendar_event",
+            "apps.announcements.handlers.sync_calendar_event",
             side_effect=ValidationError("Calendar synchronization failed."),
         ):
             with self.assertRaises(ValidationError):
@@ -275,7 +276,6 @@ class CalendarSynchronizationTests(CalendarFixtureMixin, TestCase):
         self.assertEqual(announcement.event_date, date(2026, 12, 10))
         self.assertEqual(event.status, CalendarEvent.Status.SCHEDULED)
         self.assertEqual(CalendarEvent.objects.count(), 1)
-
 
 class CalendarEditWorkflowTests(CalendarFixtureMixin, TestCase):
     def setUp(self):
@@ -323,6 +323,34 @@ class CalendarEditWorkflowTests(CalendarFixtureMixin, TestCase):
             self.edit_data(announcement, version_token, **overrides),
         )
 
+    def test_invalid_edit_does_not_dispatch_calendar_synchronization(self):
+        announcement = self.make_announcement()
+        event = sync_calendar_event(announcement=announcement)
+        version_token = self.edit_form_version_token(announcement)
+
+        with patch.object(
+            announcement_calendar_sync_requested,
+            "send",
+            wraps=announcement_calendar_sync_requested.send,
+        ) as signal_send:
+            response = self.client.post(
+                self.edit_url(announcement),
+                self.edit_data(
+                    announcement,
+                    version_token,
+                    title="Invalid schedule edit",
+                    event_date="not-a-date",
+                ),
+            )
+
+        self.assertEqual(response.status_code, 200)
+        signal_send.assert_not_called()
+        announcement.refresh_from_db()
+        event.refresh_from_db()
+        self.assertEqual(announcement.title, "Upcoming Quiz")
+        self.assertEqual(announcement.event_date, date(2026, 12, 10))
+        self.assertEqual(event.pk, CalendarEvent.objects.get().pk)
+
     def calendar_day_events(self, response, event_date):
         day = next(
             day for day in response.context["days"]
@@ -334,15 +362,30 @@ class CalendarEditWorkflowTests(CalendarFixtureMixin, TestCase):
         announcement = self.make_announcement()
         event = sync_calendar_event(announcement=announcement)
 
-        edit_response = self.submit_edit(
-            announcement,
-            title="Updated Quiz",
-            event_date="2026-12-17",
-            event_time="11:15",
-            location_or_link="Room 402",
-        )
+        with patch.object(
+            announcement_calendar_sync_requested,
+            "send",
+            wraps=announcement_calendar_sync_requested.send,
+        ) as signal_send:
+            edit_response = self.submit_edit(
+                announcement,
+                title="Updated Quiz",
+                event_date="2026-12-17",
+                event_time="11:15",
+                location_or_link="Room 402",
+            )
 
         self.assertEqual(edit_response.status_code, 302)
+        signal_send.assert_called_once()
+        self.assertIs(
+            signal_send.call_args.kwargs["sender"],
+            Announcement,
+        )
+        self.assertEqual(
+            signal_send.call_args.kwargs["announcement"].pk,
+            announcement.pk,
+        )
+        self.assertEqual(signal_send.call_args.kwargs["using"], "default")
         announcement.refresh_from_db()
         event.refresh_from_db()
         self.assertEqual(event.announcement_id, announcement.pk)
@@ -455,50 +498,57 @@ class CalendarEditWorkflowTests(CalendarFixtureMixin, TestCase):
         event = sync_calendar_event(announcement=announcement)
         stale_token = self.edit_form_version_token(announcement)
 
-        winning_response = self.client.post(
-            self.edit_url(announcement),
-            self.edit_data(
-                announcement,
-                stale_token,
-                title="Winning edit",
-                event_date="2026-12-17",
-                event_time="11:15",
-                location_or_link="Room 402",
-            ),
-        )
-        self.assertEqual(winning_response.status_code, 302)
+        with patch.object(
+            announcement_calendar_sync_requested,
+            "send",
+            wraps=announcement_calendar_sync_requested.send,
+        ) as signal_send:
+            winning_response = self.client.post(
+                self.edit_url(announcement),
+                self.edit_data(
+                    announcement,
+                    stale_token,
+                    title="Winning edit",
+                    event_date="2026-12-17",
+                    event_time="11:15",
+                    location_or_link="Room 402",
+                ),
+            )
+            self.assertEqual(winning_response.status_code, 302)
 
-        announcement.refresh_from_db()
-        event.refresh_from_db()
-        announcement_before_stale = (
-            announcement.title,
-            announcement.event_date,
-            announcement.event_time,
-            announcement.location_or_link,
-            announcement.subject_channel_id,
-            announcement.class_status,
-        )
-        event_before_stale = (
-            event.pk,
-            event.announcement_id,
-            event.status,
-            event.cancelled_at,
-        )
+            announcement.refresh_from_db()
+            event.refresh_from_db()
+            announcement_before_stale = (
+                announcement.title,
+                announcement.event_date,
+                announcement.event_time,
+                announcement.location_or_link,
+                announcement.subject_channel_id,
+                announcement.class_status,
+            )
+            event_before_stale = (
+                event.pk,
+                event.announcement_id,
+                event.status,
+                event.cancelled_at,
+            )
 
-        stale_response = self.client.post(
-            self.edit_url(announcement),
-            self.edit_data(
-                announcement,
-                stale_token,
-                title="Rejected stale edit",
-                event_date="2026-12-24",
-                event_time="14:00",
-                location_or_link="Room 999",
-            ),
-        )
+            stale_response = self.client.post(
+                self.edit_url(announcement),
+                self.edit_data(
+                    announcement,
+                    stale_token,
+                    title="Rejected stale edit",
+                    event_date="2026-12-24",
+                    event_time="14:00",
+                    location_or_link="Room 999",
+                ),
+            )
 
         self.assertEqual(stale_response.status_code, 200)
         self.assertContains(stale_response, "changed after you opened it")
+        signal_send.assert_called_once()
+
         announcement.refresh_from_db()
         event.refresh_from_db()
         self.assertEqual(
@@ -546,7 +596,7 @@ class CalendarEditWorkflowTests(CalendarFixtureMixin, TestCase):
             raise RuntimeError("Simulated failure after calendar mutation.")
 
         with patch(
-            "apps.announcements.services.sync_calendar_event",
+            "apps.announcements.handlers.sync_calendar_event",
             side_effect=sync_then_raise,
         ):
             with self.assertRaisesRegex(RuntimeError, "after calendar mutation"):
@@ -595,9 +645,23 @@ class AnnouncementCalendarCreationTests(CalendarFixtureMixin, TestCase):
         return values
 
     def test_publishing_eligible_announcement_creates_one_calendar_event(self):
-        response = self.client.post(self.create_url, self.announcement_data())
+        with patch.object(
+            announcement_calendar_sync_requested,
+            "send",
+            wraps=announcement_calendar_sync_requested.send,
+        ) as signal_send:
+            response = self.client.post(
+                self.create_url,
+                self.announcement_data(),
+            )
 
         self.assertEqual(response.status_code, 302)
+        signal_send.assert_called_once()
+        self.assertIs(
+            signal_send.call_args.kwargs["sender"],
+            Announcement,
+        )
+        self.assertEqual(signal_send.call_args.kwargs["using"], "default")
         self.assertEqual(CalendarEvent.objects.count(), 1)
         event = CalendarEvent.objects.get()
         self.assertEqual(event.status, CalendarEvent.Status.SCHEDULED)
@@ -622,11 +686,17 @@ class AnnouncementCalendarCreationTests(CalendarFixtureMixin, TestCase):
     def test_repeated_publication_submission_does_not_duplicate_event(self):
         data = self.announcement_data()
 
-        first = self.client.post(self.create_url, data)
-        second = self.client.post(self.create_url, data)
+        with patch.object(
+            announcement_calendar_sync_requested,
+            "send",
+            wraps=announcement_calendar_sync_requested.send,
+        ) as signal_send:
+            first = self.client.post(self.create_url, data)
+            second = self.client.post(self.create_url, data)
 
         self.assertEqual(first.status_code, 302)
         self.assertEqual(second.status_code, 302)
+        self.assertEqual(signal_send.call_count, 2)
         self.assertEqual(Announcement.objects.count(), 1)
         self.assertEqual(CalendarEvent.objects.count(), 1)
 
@@ -645,7 +715,7 @@ class AnnouncementCalendarCreationTests(CalendarFixtureMixin, TestCase):
             raise RuntimeError("Simulated failure after event creation.")
 
         with patch(
-            "apps.announcements.views.sync_calendar_event",
+            "apps.announcements.handlers.sync_calendar_event",
             side_effect=sync_then_raise,
         ):
             with self.assertRaisesRegex(RuntimeError, "after event creation"):
