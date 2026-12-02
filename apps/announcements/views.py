@@ -1,7 +1,6 @@
 ﻿"""Views for class announcements."""
 
 from django.contrib import messages
-from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.http import Http404
@@ -12,52 +11,17 @@ from django.views.decorators.http import require_GET, require_http_methods
 from apps.accounts.decorators import verified_required
 from apps.announcements.forms import AnnouncementForm
 from apps.announcements.models import Announcement
-from apps.channels.models import Channel, ChannelType
-from apps.servers.models import (
-    Membership,
-    MembershipRole,
-    MembershipStatus,
-    Server,
+from apps.announcements.services import (
+    StaleAnnouncementEdit,
+    edit_announcement as edit_announcement_service,
+    get_announcement_for_edit,
+    lock_announcement_publishing_access,
+    make_announcement_version_token,
 )
+from apps.channels.models import Channel, ChannelType
+from apps.servers.models import Server
 from apps.servers.permissions import can_view_server_member_list
 from apps.servers.services.access import user_can_access_channel
-
-
-def _lock_announcement_publishing_access(user, server_id):
-    server = (
-        Server.objects.select_for_update()
-        .filter(pk=server_id, is_active=True)
-        .first()
-    )
-    if server is None:
-        raise Http404
-
-    user_state = (
-        get_user_model()._default_manager.select_for_update()
-        .filter(pk=user.pk)
-        .first()
-    )
-    if (
-        user_state is None
-        or not user_state.is_active
-        or not user_state.is_email_verified
-    ):
-        raise Http404
-
-    membership = (
-        Membership.objects.select_for_update()
-        .filter(
-            user_id=user.pk,
-            server=server,
-            status=MembershipStatus.ACTIVE,
-            role__in=(MembershipRole.PRESIDENT, MembershipRole.OFFICER),
-        )
-        .first()
-    )
-    if membership is None:
-        raise Http404
-
-    return server
 
 
 @never_cache
@@ -87,7 +51,7 @@ def create_announcement(request, server_id):
         if form.is_valid():
             try:
                 with transaction.atomic():
-                    server = _lock_announcement_publishing_access(
+                    server = lock_announcement_publishing_access(
                         request.user,
                         server_id,
                     )
@@ -188,6 +152,114 @@ def create_announcement(request, server_id):
 
 @never_cache
 @verified_required
+@require_http_methods(["GET", "POST"])
+def edit_announcement(request, server_id, announcement_id):
+    """Allow active Presidents and Officers to edit server announcements."""
+
+    if request.method == "GET":
+        server, announcement = get_announcement_for_edit(
+            user=request.user,
+            server_id=server_id,
+            announcement_id=announcement_id,
+        )
+        return _render_announcement_edit_form(
+            request,
+            server,
+            announcement,
+            AnnouncementForm(server=server, instance=announcement),
+            version_token=make_announcement_version_token(
+                announcement,
+                server.pk,
+            ),
+        )
+
+    server, announcement = get_announcement_for_edit(
+        user=request.user,
+        server_id=server_id,
+        announcement_id=announcement_id,
+    )
+    original_channel_id = announcement.subject_channel_id
+    version_token = request.POST.get("version_token", "")
+    form = AnnouncementForm(
+        request.POST,
+        instance=announcement,
+        server=server,
+    )
+
+    if not form.is_valid():
+        return _render_announcement_edit_form(
+            request,
+            server,
+            announcement,
+            form,
+            version_token=version_token,
+            original_channel_id=original_channel_id,
+        )
+
+    try:
+        channel, changed = edit_announcement_service(
+            user=request.user,
+            server_id=server.pk,
+            announcement_id=announcement.pk,
+            version_token=version_token,
+            cleaned_data=form.cleaned_data,
+        )
+    except StaleAnnouncementEdit:
+        form.add_error(
+            None,
+            "This announcement changed after you opened it. "
+            "Reload the page before trying again.",
+        )
+        return _render_announcement_edit_form(
+            request,
+            server,
+            announcement,
+            form,
+            version_token=version_token,
+            original_channel_id=original_channel_id,
+        )
+
+    if changed:
+        messages.success(request, "Announcement updated successfully.")
+    else:
+        messages.info(request, "No changes were made.")
+
+    return redirect(
+        "announcements:channel",
+        server_id=server.pk,
+        channel_id=channel.pk,
+    )
+
+
+def _render_announcement_edit_form(
+    request,
+    server,
+    announcement,
+    form,
+    *,
+    version_token,
+    original_channel_id=None,
+):
+    return render(
+        request,
+        "announcements/create.html",
+        {
+            "server": server,
+            "announcement": announcement,
+            "form": form,
+            "is_edit": True,
+            "version_token": version_token,
+            "original_channel_id": (
+                original_channel_id
+                if original_channel_id is not None
+                else announcement.subject_channel_id
+            ),
+        },
+    )
+
+
+@never_cache
+@verified_required
 @require_GET
 def channel_announcements(request, server_id, channel_id):
     """Display announcements in a subject channel the user can access."""
@@ -219,5 +291,9 @@ def channel_announcements(request, server_id, channel_id):
             "server": server,
             "channel": channel,
             "announcements": announcements,
+            "can_edit_announcements": (
+                request.user.is_active
+                and can_view_server_member_list(request.user, server)
+            ),
         },
     )

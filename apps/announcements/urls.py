@@ -14,6 +14,11 @@ urlpatterns = [
         name="channel",
     ),
     path(
+        "<int:server_id>/announcements/<int:announcement_id>/edit/",
+        views.edit_announcement,
+        name="edit",
+    ),
+    path(
         "<int:server_id>/create/",
         views.create_announcement,
         name="create",

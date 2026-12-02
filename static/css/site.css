@@ -369,6 +369,21 @@ h1 {
     line-height: 1.6;
 }
 
+.announcement-timestamp {
+    color: #c2d0c8;
+    font-size: 0.9rem;
+}
+
+.announcement-edited {
+    margin-left: 0.35rem;
+    color: #98d7b5;
+    font-weight: 650;
+}
+
+.announcement-actions {
+    margin: 0.5rem 0 1rem;
+}
+
 .subject-channel-card .form-field input {
     width: 100%;
     box-sizing: border-box;
