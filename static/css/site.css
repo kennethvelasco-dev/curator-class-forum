@@ -462,6 +462,103 @@ h1 {
     color: #98d7b5;
 }
 
+.calendar-navigation {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+    margin: 1.5rem 0 0.5rem;
+}
+
+.calendar-navigation a,
+.calendar-view-switch a,
+.calendar-event a {
+    color: #98d7b5;
+}
+
+.calendar-navigation h2 {
+    margin: 0;
+    text-align: center;
+}
+
+.calendar-view-switch {
+    text-align: center;
+}
+
+.calendar-grid {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 0.5rem;
+    margin: 1rem 0 3rem;
+}
+
+.calendar-weekday {
+    padding: 0.5rem;
+    color: #a6b8ad;
+    font-weight: 700;
+    text-align: center;
+}
+
+.calendar-day {
+    min-width: 0;
+    min-height: 9rem;
+    padding: 0.65rem;
+    border: 1px solid #40594c;
+    border-radius: 0.45rem;
+    background: #14221d;
+}
+
+.calendar-day h3 {
+    margin: 0 0 0.5rem;
+    font-size: 0.95rem;
+}
+
+.calendar-day-outside {
+    opacity: 0.65;
+}
+
+.calendar-event {
+    margin-top: 0.5rem;
+    padding: 0.65rem;
+    border-left: 3px solid #69b68b;
+    background: #1b2c25;
+    overflow-wrap: anywhere;
+}
+
+.calendar-event h4,
+.calendar-event p {
+    margin: 0.25rem 0;
+}
+
+.calendar-event-cancelled {
+    border-left-color: #ffaaa5;
+    border-style: dashed;
+    opacity: 0.8;
+}
+
+.calendar-event-cancelled .eyebrow {
+    color: #ffb8ae;
+}
+
+.calendar-empty-day {
+    color: #83958a;
+    font-size: 0.85rem;
+}
+
+@media (max-width: 760px) {
+    .calendar-grid:not(.calendar-week) {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .calendar-grid:not(.calendar-week) .calendar-weekday {
+        display: none;
+    }
+
+    .calendar-week {
+        grid-template-columns: 1fr;
+    }
+}
+
 .announcement-card {
     margin: 1rem 0;
     padding: 1.25rem;

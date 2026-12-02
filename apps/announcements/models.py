@@ -27,6 +27,11 @@ class ClassStatus(models.TextChoices):
     RESCHEDULED = "rescheduled", "Rescheduled"
 
 
+class CalendarEventStatus(models.TextChoices):
+    SCHEDULED = "scheduled", "Scheduled"
+    CANCELLED = "cancelled", "Cancelled"
+
+
 class Announcement(models.Model):
     subject_channel = models.ForeignKey(
         Channel,
@@ -67,6 +72,12 @@ class Announcement(models.Model):
 
     class Meta:
         ordering = ("-created_at", "-pk")
+        indexes = [
+            models.Index(
+                fields=("subject_channel", "event_date", "event_time"),
+                name="ann_subj_date_time_idx",
+            ),
+        ]
         constraints = [
             models.CheckConstraint(
                 condition=models.Q(tag__in=AnnouncementTag.values),
@@ -116,3 +127,40 @@ class Announcement(models.Model):
 
     def __str__(self):
         return self.title
+
+
+class CalendarEvent(models.Model):
+    Status = CalendarEventStatus
+
+    announcement = models.OneToOneField(
+        Announcement,
+        on_delete=models.CASCADE,
+        related_name="calendar_event",
+    )
+    status = models.CharField(max_length=16, choices=Status.choices)
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ("announcement__event_date", "announcement__event_time", "pk")
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(status__in=CalendarEventStatus.values),
+                name="ann_cal_event_status_valid",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(
+                        status=CalendarEventStatus.SCHEDULED,
+                        cancelled_at__isnull=True,
+                    )
+                    | models.Q(
+                        status=CalendarEventStatus.CANCELLED,
+                        cancelled_at__isnull=False,
+                    )
+                ),
+                name="ann_cal_event_cancelled_at",
+            ),
+        ]
+
+    def __str__(self):
+        return self.announcement.title

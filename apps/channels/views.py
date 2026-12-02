@@ -1,6 +1,8 @@
 
 """Views for class channels."""
 
+import calendar as calendar_module
+from datetime import date, timedelta
 from urllib.parse import urlencode
 
 from django.contrib import messages
@@ -11,13 +13,14 @@ from django.db.models import Count, F, OuterRef, Subquery
 from django.db.models.functions import Coalesce
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
+from django.urls import reverse
 from django.utils import timezone
-from django.utils.dateparse import parse_datetime
+from django.utils.dateparse import parse_date, parse_datetime
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_http_methods
 
 from apps.accounts.decorators import verified_required
-from apps.announcements.models import Announcement
+from apps.announcements.models import Announcement, CalendarEvent
 from apps.announcements.pagination import paginate_announcement_feed
 from apps.channels.forms import (
     SubjectChannelEditForm,
@@ -26,6 +29,7 @@ from apps.channels.forms import (
 from apps.channels.models import Channel, ChannelType
 from apps.discussions.anonymity.service import resolve_thread_identities
 from apps.discussions.models import Reply
+from apps.servers.context import get_active_memberships
 from apps.servers.models import (
     Membership,
     MembershipRole,
@@ -33,12 +37,20 @@ from apps.servers.models import (
     Server,
 )
 from apps.servers.permissions import can_view_server_member_list
-from apps.servers.services.access import user_can_access_channel
+from apps.servers.services.access import (
+    get_accessible_channels_for_user,
+    user_can_access_channel,
+)
 
 
 THREAD_FEED_PAGE_SIZE = 20
 THREAD_FEED_SNAPSHOT_SALT = "channels.subject_thread_feed"
 THREAD_FEED_SNAPSHOT_MAX_AGE = 24 * 60 * 60
+
+
+def _calendar_month_start(value, offset):
+    month_index = value.year * 12 + value.month - 1 + offset
+    return date(month_index // 12, month_index % 12 + 1, 1)
 
 
 def _feed_snapshot(token):
@@ -145,6 +157,206 @@ def rules_channel(request, server_id):
             "channel": rules_channel,
         },
     )
+
+
+def _calendar_scoped_url(server_id, calendar_params):
+    url = reverse("channels:calendar", kwargs={"server_id": server_id})
+    if calendar_params:
+        return "{}?{}".format(url, urlencode(calendar_params))
+    return url
+
+
+@never_cache
+@verified_required
+@require_GET
+def calendar_index(request):
+    """Select an accessible server before opening its read-only calendar."""
+    if not request.user.is_active:
+        raise Http404
+
+    calendar_params = {
+        key: request.GET[key]
+        for key in ("view", "date")
+        if key in request.GET
+    }
+    memberships = [
+        membership
+        for membership in get_active_memberships(request.user)
+        if (
+            get_accessible_channels_for_user(
+                request.user,
+                membership.server,
+            )
+            .filter(channel_type=ChannelType.CALENDAR)
+            .exists()
+        )
+    ]
+
+    if "server_id" in request.GET:
+        raw_server_id = request.GET["server_id"]
+        if not raw_server_id.isascii() or not raw_server_id.isdigit():
+            raise Http404
+        try:
+            server_id = int(raw_server_id)
+        except ValueError as exc:
+            raise Http404 from exc
+        if server_id < 1:
+            raise Http404
+        if not any(
+            membership.server_id == server_id
+            for membership in memberships
+        ):
+            raise Http404
+        return redirect(_calendar_scoped_url(server_id, calendar_params))
+
+    if not memberships:
+        raise Http404
+    if len(memberships) == 1:
+        return redirect(
+            _calendar_scoped_url(
+                memberships[0].server_id,
+                calendar_params,
+            )
+        )
+
+    server_options = []
+    for membership in memberships:
+        params = {"server_id": membership.server_id}
+        params.update(calendar_params)
+        server_options.append(
+            {
+                "server": membership.server,
+                "url": "{}?{}".format(
+                    reverse("channels:calendar_index"),
+                    urlencode(params),
+                ),
+            }
+        )
+    return render(
+        request,
+        "channels/calendar_server_select.html",
+        {"server_options": server_options},
+    )
+
+
+@never_cache
+@verified_required
+@require_GET
+def calendar_view(request, server_id):
+    """Show accessible subject events in a read-only server calendar."""
+    server = get_object_or_404(
+        Server,
+        pk=server_id,
+        is_active=True,
+    )
+    calendar_channel = get_object_or_404(
+        Channel,
+        server=server,
+        channel_type=ChannelType.CALENDAR,
+    )
+    if not request.user.is_active or not user_can_access_channel(
+        request.user,
+        calendar_channel,
+    ):
+        raise Http404
+
+    view_type = request.GET.get("view", "month")
+    if view_type not in ("month", "week"):
+        raise Http404
+
+    requested_date = request.GET.get("date")
+    selected_date = parse_date(requested_date) if requested_date else None
+    if requested_date and selected_date is None:
+        raise Http404
+    selected_date = selected_date or timezone.localdate()
+
+    if view_type == "month":
+        month_start = _calendar_month_start(selected_date, 0)
+        weeks = calendar_module.Calendar(
+            firstweekday=calendar_module.MONDAY,
+        ).monthdatescalendar(month_start.year, month_start.month)
+        visible_dates = [day for week in weeks for day in week]
+        period_start = visible_dates[0]
+        period_end = visible_dates[-1]
+        previous_date = _calendar_month_start(month_start, -1)
+        next_date = _calendar_month_start(month_start, 1)
+        period_label = selected_date.strftime("%B %Y")
+    else:
+        period_start = selected_date - timedelta(days=selected_date.weekday())
+        period_end = period_start + timedelta(days=6)
+        visible_dates = [
+            period_start + timedelta(days=offset)
+            for offset in range(7)
+        ]
+        previous_date = period_start - timedelta(days=7)
+        next_date = period_start + timedelta(days=7)
+        period_label = "{} - {}".format(
+            period_start.strftime("%b %d"),
+            period_end.strftime("%b %d, %Y"),
+        )
+
+    accessible_subjects = get_accessible_channels_for_user(
+        request.user,
+        server,
+    ).filter(channel_type=ChannelType.SUBJECT)
+    events = (
+        CalendarEvent.objects.filter(
+            announcement__subject_channel__server=server,
+            announcement__subject_channel__in=accessible_subjects,
+            announcement__event_date__range=(period_start, period_end),
+        )
+        .select_related("announcement", "announcement__subject_channel")
+        .order_by(
+            "announcement__event_date",
+            "announcement__event_time",
+            "pk",
+        )
+    )
+    events_by_date = {}
+    for event in events:
+        event_date = event.announcement.event_date
+        events_by_date.setdefault(event_date, []).append(event)
+
+    days = [
+        {
+            "date": visible_date,
+            "events": events_by_date.get(visible_date, []),
+            "in_current_month": visible_date.month == selected_date.month,
+        }
+        for visible_date in visible_dates
+    ]
+
+    def period_url(value, target_view=view_type):
+        return "?{}".format(
+            urlencode({"view": target_view, "date": value.isoformat()})
+        )
+
+    return render(
+        request,
+        "channels/calendar.html",
+        {
+            "server": server,
+            "view_type": view_type,
+            "selected_date": selected_date,
+            "period_label": period_label,
+            "days": days,
+            "weekdays": ("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"),
+            "previous_url": period_url(previous_date),
+            "next_url": period_url(next_date),
+            "month_url": period_url(selected_date, "month"),
+            "week_url": period_url(selected_date, "week"),
+            "calendar_index_url": "{}?{}".format(
+                reverse("channels:calendar_index"),
+                urlencode(
+                    {
+                        "view": view_type,
+                        "date": selected_date.isoformat(),
+                    }
+                ),
+            ),
+        },
+    )
+
 
 @never_cache
 @verified_required

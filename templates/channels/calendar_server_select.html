@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+
+{% block title %}Choose a Class Calendar | Curator{% endblock %}
+
+{% block content %}
+<section class="subject-page calendar-page">
+    <header class="subject-header">
+        <h1>Choose a class calendar</h1>
+        <p class="account-intro">Select the class server whose calendar you want to view.</p>
+    </header>
+
+    <nav aria-label="Accessible class calendars">
+        <ul>
+            {% for option in server_options %}
+            <li><a href="{{ option.url }}">{{ option.server.name }}</a></li>
+            {% endfor %}
+        </ul>
+    </nav>
+</section>
+{% endblock %}
