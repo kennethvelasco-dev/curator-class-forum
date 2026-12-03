@@ -34,8 +34,14 @@ body {
     color: #a6b8ad;
 }
 
-.account-nav {
+.header-links {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
     margin-left: auto;
+}
+
+.account-nav {
     color: #8bc9a6;
     font-weight: 650;
     text-decoration: none;

@@ -10,8 +10,9 @@ from django.core.signing import BadSignature
 from django.db import OperationalError, connections, router, transaction
 from django.http import Http404
 
-from apps.announcements.calendar import sync_calendar_event
 from apps.announcements.models import Announcement
+from apps.announcements.signals import announcement_calendar_sync_requested
+from apps.notifications.services import notify_announcement_edited
 from apps.channels.models import Channel, ChannelType
 from apps.servers.models import (
     Membership,
@@ -279,7 +280,15 @@ def edit_announcement(
                 raise StaleAnnouncementEdit
 
             announcement.refresh_from_db(using=using)
-            sync_calendar_event(announcement=announcement, using=using)
+            announcement_calendar_sync_requested.send(
+                sender=Announcement,
+                announcement=announcement,
+                using=using,
+            )
+            notify_announcement_edited(
+                announcement,
+                version_token=version_token,
+            )
 
             return channel, True
     except OperationalError as exc:

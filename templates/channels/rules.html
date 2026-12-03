@@ -93,22 +93,18 @@
             <h2>4. Moderation and Consequences</h2>
             <ul>
                 <li>Members must follow class guidelines and applicable institutional policies.</li>
-                <li>Misconduct may be addressed through the appropriate class or institutional procedures.</li>
-                <li>Administrative actions must follow established authorization and accountability procedures.</li>
-                <li>Members should not assume that content removal, account suspension, or authorship disclosure is available unless the application explicitly supports it.</li>
+                <li>Members may report discussion content for cheating, harassment, spam, or bullying.</li>
+                <li>Active Presidents and Officers may hide or remove reported content and must provide a reason.</li>
+                <li>Only the President of the server, or a platform Administrator for a server named in an abuse-of-authority report, may view the author of a reported anonymous reply. The access is recorded and the author is notified.</li>
             </ul>
         </section>
 
         <section class="rules-section">
             <h2>5. Reporting Abuse</h2>
             <p>
-                Members who experience inappropriate behavior, harassment,
-                or abuse of authority should raise their concerns through
-                the appropriate class or institutional communication channels.
-            </p>
-            <p>
-                Do not assume that an in-app reporting workflow is available
-                unless it is explicitly provided by the application.
+                Use the in-app report links on discussion threads and replies for
+                cheating, harassment, spam, or bullying. To report abuse of
+                authority, <a href="{% url 'moderation:report_abuse_of_authority' server.pk %}">submit an abuse-of-authority report</a>.
             </p>
         </section>
 

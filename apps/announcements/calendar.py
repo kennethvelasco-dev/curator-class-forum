@@ -6,21 +6,9 @@ from django.utils import timezone
 from apps.announcements.models import (
     Announcement,
     AnnouncementTag,
+    CALENDAR_TAGS,
     CalendarEvent,
     ClassStatus,
-)
-
-
-CALENDAR_TAGS = frozenset(
-    {
-        AnnouncementTag.CLASS_STATUS,
-        AnnouncementTag.ASSIGNMENT,
-        AnnouncementTag.QUIZ,
-        AnnouncementTag.EXAM,
-        AnnouncementTag.ACTIVITY,
-        AnnouncementTag.DEADLINE,
-        AnnouncementTag.EVENT,
-    }
 )
 
 

@@ -8,6 +8,7 @@ the save or the allocation fails nothing is kept, so no orphaned alias remains.
 
 from django.db import transaction
 
+from apps.notifications.services import notify_reply_created
 from apps.discussions.anonymity.service import ensure_alias_for_post
 from apps.discussions.models import Reply, Thread
 
@@ -38,4 +39,6 @@ def publish_post(post, *, author, is_anonymous, submission_key=None):
         post.is_anonymous = bool(is_anonymous)
         post.save()
         ensure_alias_for_post(post)
+        if isinstance(post, Reply):
+            notify_reply_created(post)
     return post

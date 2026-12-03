@@ -71,13 +71,28 @@ configured test database, so its PostgreSQL role must have `CREATEDB`.
   `/servers/admin/server-requests/<request-id>/decision/`
 - `/channels/<server_id>/calendar/` — read-only month/week calendar for
   announcements in the viewer's accessible subject channels
+- `/notifications/` — recipient-scoped in-app notification inbox for verified
+  users; read-state changes use POST requests
 - `/servers/`, `/channels/`, `/discussions/`, `/announcements/`, and
-  `/moderation/` — mounted app namespaces; not all endpoints are implemented
+  `/moderation/` — mounted app namespaces with partially implemented
+  workflows
 - `/admin/` — Django administration
 
 The server-request route is available to verified users. Other server
-workflows, channel, discussion, announcement, and moderation routes are not
-implemented yet.
+workflows, channel, discussion, announcement, and moderation workflows are
+still under development.
+
+## Migration rollback note
+
+Announcement migration `0004_alter_announcement_event_date_and_more` allows
+General and Learning Material announcements to have no schedule. Its reverse
+migration intentionally stops before changing the schema if any announcement
+has a null `event_date` or `event_time`, because the prior schema requires both
+values. Before rolling back, back up the database and resolve each incompatible
+record through an approved data migration or product-approved disposition.
+Do not assign invented dates or times. Retry the rollback only after every
+remaining announcement has both schedule values; otherwise leave the migration
+applied.
 
 ## Database schema
 

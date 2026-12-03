@@ -16,10 +16,18 @@ from django.utils import timezone
 
 from apps.announcements import services as announcement_services
 from apps.announcements.forms import AnnouncementForm
-from apps.announcements.models import Announcement, AnnouncementTag, ClassStatus
+from apps.announcements.models import (
+    CALENDAR_TAGS,
+    Announcement,
+    AnnouncementTag,
+    CalendarEvent,
+    ClassStatus,
+)
 from apps.announcements.pagination import ANNOUNCEMENT_CURSOR_SALT
 from apps.channels.models import Channel, ChannelType
 from apps.discussions.models import Thread
+from apps.notifications.models import Notification
+from apps.notifications import services as notification_services
 from apps.servers.models import (
     Membership,
     MembershipRole,
@@ -164,7 +172,7 @@ class AnnouncementFormTests(TestCase):
 
     def test_form_requires_date_and_time(self):
         form = AnnouncementForm(
-            data=self.valid_data(),
+            data=self.valid_data(tag=AnnouncementTag.QUIZ),
             server=self.server,
         )
 
@@ -182,6 +190,75 @@ class AnnouncementFormTests(TestCase):
         )
 
         self.assertTrue(form.is_valid(), form.errors)
+
+    def test_form_rejects_blank_required_title_and_body(self):
+        form = AnnouncementForm(
+            data=self.valid_data(title="", body=""),
+            server=self.server,
+        )
+
+        self.assertFalse(form.is_valid())
+        self.assertIn("title", form.errors)
+        self.assertIn("body", form.errors)
+
+    def test_form_enforces_title_and_location_length_boundaries(self):
+        boundary_cases = (
+            ("title", 255, True),
+            ("title", 256, False),
+            ("location_or_link", 500, True),
+            ("location_or_link", 501, False),
+        )
+
+        for field, length, expected_validity in boundary_cases:
+            with self.subTest(field=field, length=length):
+                form = AnnouncementForm(
+                    data=self.valid_data(**{field: "x" * length}),
+                    server=self.server,
+                )
+
+                self.assertEqual(form.is_valid(), expected_validity, form.errors)
+
+    def test_form_accepts_leap_day_and_clock_boundaries(self):
+        for event_date, event_time in (
+            ("2028-02-29", "00:00"),
+            ("2026-12-31", "23:59"),
+        ):
+            with self.subTest(event_date=event_date, event_time=event_time):
+                form = AnnouncementForm(
+                    data=self.valid_data(
+                        tag=AnnouncementTag.QUIZ,
+                        event_date=event_date,
+                        event_time=event_time,
+                    ),
+                    server=self.server,
+                )
+
+                self.assertTrue(form.is_valid(), form.errors)
+
+    def test_form_rejects_invalid_date_and_clock_boundaries(self):
+        invalid_schedules = (
+            (
+                {"event_date": "2026-02-29", "event_time": "09:30"},
+                "event_date",
+            ),
+            (
+                {"event_date": "2026-12-10", "event_time": "24:00"},
+                "event_time",
+            ),
+        )
+
+        for schedule, expected_error in invalid_schedules:
+            with self.subTest(schedule=schedule):
+                form = AnnouncementForm(
+                    data=self.valid_data(
+                        tag=AnnouncementTag.QUIZ,
+                        **schedule,
+                    ),
+                    server=self.server,
+                )
+
+                self.assertFalse(form.is_valid())
+                self.assertIn(expected_error, form.errors)
 
     def test_class_status_announcement_requires_a_status(self):
         form = AnnouncementForm(
@@ -205,12 +282,17 @@ class AnnouncementFormTests(TestCase):
 
         self.assertTrue(form.is_valid(), form.errors)
 
-    def test_all_announcement_tags_require_date_and_time(self):
-        for tag in AnnouncementTag.values:
+    def test_dated_announcement_tags_require_date_and_time(self):
+        for tag in CALENDAR_TAGS:
             with self.subTest(tag=tag):
                 form = AnnouncementForm(
                     data=self.valid_data(
                         tag=tag,
+                        class_status=(
+                            ClassStatus.HELD
+                            if tag == AnnouncementTag.CLASS_STATUS
+                            else ""
+                        ),
                         event_date="",
                         event_time="",
                     ),
@@ -220,6 +302,83 @@ class AnnouncementFormTests(TestCase):
                 self.assertFalse(form.is_valid())
                 self.assertIn("event_date", form.errors)
                 self.assertIn("event_time", form.errors)
+
+    def test_general_and_learning_material_allow_missing_date_and_time(self):
+        for tag in (
+            AnnouncementTag.GENERAL,
+            AnnouncementTag.LEARNING_MATERIAL,
+        ):
+            with self.subTest(tag=tag):
+                form = AnnouncementForm(
+                    data=self.valid_data(tag=tag),
+                    server=self.server,
+                )
+
+                self.assertTrue(form.is_valid(), form.errors)
+                self.assertIsNone(form.cleaned_data["event_date"])
+                self.assertIsNone(form.cleaned_data["event_time"])
+
+    def test_optional_schedule_fields_must_be_provided_together(self):
+        partial_schedules = (
+            ({"event_date": "2026-12-10", "event_time": ""}, "event_time"),
+            ({"event_date": "", "event_time": "09:30"}, "event_date"),
+        )
+
+        for schedule, expected_error in partial_schedules:
+            with self.subTest(schedule=schedule):
+                form = AnnouncementForm(
+                    data=self.valid_data(
+                        tag=AnnouncementTag.GENERAL,
+                        **schedule,
+                    ),
+                    server=self.server,
+                )
+
+                self.assertFalse(form.is_valid())
+                self.assertIn(expected_error, form.errors)
+
+    def test_all_class_status_subchoices_are_valid(self):
+        for class_status in ClassStatus.values:
+            with self.subTest(class_status=class_status):
+                form = AnnouncementForm(
+                    data=self.valid_data(
+                        tag=AnnouncementTag.CLASS_STATUS,
+                        class_status=class_status,
+                        event_date="2026-12-10",
+                        event_time="09:30",
+                    ),
+                    server=self.server,
+                )
+
+                self.assertTrue(form.is_valid(), form.errors)
+
+    def test_non_class_status_announcement_rejects_class_status(self):
+        form = AnnouncementForm(
+            data=self.valid_data(
+                tag=AnnouncementTag.QUIZ,
+                class_status=ClassStatus.HELD,
+                event_date="2026-12-10",
+                event_time="09:30",
+            ),
+            server=self.server,
+        )
+
+        self.assertFalse(form.is_valid())
+        self.assertIn("class_status", form.errors)
+
+    def test_form_rejects_unsupported_announcement_tag(self):
+        form = AnnouncementForm(
+            data=self.valid_data(
+                tag="unsupported",
+                event_date="2026-12-10",
+                event_time="09:30",
+            ),
+            server=self.server,
+        )
+
+        self.assertFalse(form.is_valid())
+        self.assertIn("tag", form.errors)
+
 
 class AnnouncementPublishingTests(TestCase):
     def setUp(self):
@@ -383,6 +542,20 @@ class AnnouncementPublishingTests(TestCase):
         self.assertIn("event_date", response.context["form"].errors)
         self.assertEqual(Announcement.objects.count(), 0)
 
+    def test_unsupported_tag_submission_creates_no_announcement_or_notification(
+        self,
+    ):
+        self.client.force_login(self.officer)
+        data = self.announcement_data()
+        data["tag"] = "unsupported"
+
+        response = self.client.post(self.url, data)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("tag", response.context["form"].errors)
+        self.assertEqual(Announcement.objects.count(), 0)
+        self.assertEqual(Notification.objects.count(), 0)
+
     def test_published_announcement_is_immediately_available_in_feed(self):
         self.client.force_login(self.officer)
         publish_response = self.client.post(
@@ -422,6 +595,247 @@ class AnnouncementPublishingTests(TestCase):
         self.assertRedirects(first_response, self.channel_announcements_url())
         self.assertRedirects(second_response, self.channel_announcements_url())
         self.assertEqual(Announcement.objects.count(), 1)
+        self.assertEqual(Notification.objects.count(), 1)
+
+    def test_publishing_notifies_only_active_members_with_subject_access(self):
+        student_membership = Membership.objects.get(
+            user=self.student,
+            server=self.server,
+        )
+        MembershipSubject.objects.create(
+            membership=student_membership,
+            subject_code=self.channel.subject_code,
+        )
+        restricted_student = self.create_user("restricted-student")
+        self.add_membership(restricted_student, MembershipRole.STUDENT)
+        unverified_membership = self.add_membership(
+            self.unverified,
+            MembershipRole.STUDENT,
+        )
+        MembershipSubject.objects.create(
+            membership=unverified_membership,
+            subject_code=self.channel.subject_code,
+        )
+        inactive_student = self.create_user("inactive-student")
+        inactive_student.is_active = False
+        inactive_student.save(update_fields=("is_active",))
+        inactive_membership = self.add_membership(
+            inactive_student,
+            MembershipRole.STUDENT,
+        )
+        MembershipSubject.objects.create(
+            membership=inactive_membership,
+            subject_code=self.channel.subject_code,
+        )
+        other_server = Server.objects.create(
+            name="Other Class",
+            slug="other-class",
+            created_by=self.president,
+        )
+        external_student = self.create_user("external-student")
+        external_membership = Membership.objects.create(
+            user=external_student,
+            server=other_server,
+            role=MembershipRole.STUDENT,
+        )
+        MembershipSubject.objects.create(
+            membership=external_membership,
+            subject_code=self.channel.subject_code,
+        )
+        self.client.force_login(self.officer)
+
+        response = self.client.post(self.url, self.announcement_data())
+
+        self.assertRedirects(response, self.channel_announcements_url())
+        announcement = Announcement.objects.get()
+        notifications = list(
+            Notification.objects.filter(announcement=announcement)
+            .select_related("user")
+        )
+
+        self.assertEqual(
+            {notification.user_id for notification in notifications},
+            {self.president.pk, self.student.pk},
+        )
+        self.assertTrue(
+            all(
+                notification.kind
+                == Notification.Kind.ANNOUNCEMENT_PUBLISHED
+                and not notification.is_read
+                and notification.target_url
+                == reverse(
+                    "channels:subject",
+                    kwargs={
+                        "server_id": self.server.pk,
+                        "channel_id": self.channel.pk,
+                    },
+                )
+                for notification in notifications
+            )
+        )
+        self.assertFalse(
+            Notification.objects.filter(user=self.officer).exists()
+        )
+        self.assertFalse(
+            Notification.objects.filter(user=restricted_student).exists()
+        )
+        self.assertFalse(
+            Notification.objects.filter(user=self.unverified).exists()
+        )
+        self.assertFalse(
+            Notification.objects.filter(user=inactive_student).exists()
+        )
+        self.assertFalse(
+            Notification.objects.filter(user=external_student).exists()
+        )
+        self.assertTrue(
+            all(
+                self.officer.email not in notification.message
+                for notification in notifications
+            )
+        )
+
+    def test_editing_announcement_notifies_accessible_recipients(self):
+        student_membership = Membership.objects.get(
+            user=self.student,
+            server=self.server,
+        )
+        MembershipSubject.objects.create(
+            membership=student_membership,
+            subject_code=self.channel.subject_code,
+        )
+        self.client.force_login(self.officer)
+        publish_response = self.client.post(
+            self.url,
+            self.announcement_data(),
+        )
+        self.assertRedirects(
+            publish_response,
+            self.channel_announcements_url(),
+        )
+        announcement = Announcement.objects.get()
+        version_token = self.announcement_edit_version_token(announcement)
+
+        edit_response = self.client.post(
+            self.announcement_edit_url(announcement),
+            self.announcement_edit_data(
+                announcement,
+                version_token=version_token,
+                title="Updated Quiz",
+            ),
+        )
+
+        self.assertRedirects(edit_response, self.channel_announcements_url())
+        announcement.refresh_from_db()
+        edited_notifications = list(
+            Notification.objects.filter(
+                announcement=announcement,
+                kind=Notification.Kind.ANNOUNCEMENT_EDITED,
+            )
+        )
+        self.assertEqual(announcement.title, "Updated Quiz")
+        self.assertEqual(
+            {notification.user_id for notification in edited_notifications},
+            {self.president.pk, self.student.pk},
+        )
+        self.assertTrue(
+            all(
+                notification.announcement_id == announcement.pk
+                and not notification.is_read
+                and notification.target_url
+                == reverse(
+                    "channels:subject",
+                    kwargs={
+                        "server_id": self.server.pk,
+                        "channel_id": self.channel.pk,
+                    },
+                )
+                for notification in edited_notifications
+            )
+        )
+        self.assertFalse(
+            Notification.objects.filter(
+                user=self.officer,
+                kind=Notification.Kind.ANNOUNCEMENT_EDITED,
+            ).exists()
+        )
+
+    def test_publish_notification_failure_rolls_back_announcement_and_event(self):
+        self.client.force_login(self.officer)
+        original_dispatch = notification_services.notify_announcement_published
+
+        def dispatch_then_fail(announcement):
+            created = original_dispatch(announcement)
+            self.assertTrue(created)
+            raise RuntimeError("simulated notification failure")
+
+        with patch(
+            "apps.announcements.views.notify_announcement_published",
+            side_effect=dispatch_then_fail,
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "simulated notification failure",
+            ):
+                self.client.post(self.url, self.announcement_data())
+
+        self.assertEqual(Announcement.objects.count(), 0)
+        self.assertEqual(CalendarEvent.objects.count(), 0)
+        self.assertEqual(Notification.objects.count(), 0)
+
+    def test_edit_notification_failure_rolls_back_announcement_and_event(self):
+        self.client.force_login(self.officer)
+        publish_response = self.client.post(
+            self.url,
+            self.announcement_data(),
+        )
+        self.assertRedirects(
+            publish_response,
+            self.channel_announcements_url(),
+        )
+        announcement = Announcement.objects.get()
+        event = CalendarEvent.objects.get(announcement=announcement)
+        version_token = self.announcement_edit_version_token(announcement)
+        original_dispatch = notification_services.notify_announcement_edited
+
+        def dispatch_then_fail(edited_announcement, *, version_token):
+            created = original_dispatch(
+                edited_announcement,
+                version_token=version_token,
+            )
+            self.assertTrue(created)
+            raise RuntimeError("simulated notification failure")
+
+        with patch.object(
+            announcement_services,
+            "notify_announcement_edited",
+            side_effect=dispatch_then_fail,
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "simulated notification failure",
+            ):
+                self.client.post(
+                    self.announcement_edit_url(announcement),
+                    self.announcement_edit_data(
+                        announcement,
+                        version_token=version_token,
+                        title="Updated Quiz",
+                        event_date="2026-12-17",
+                    ),
+                )
+
+        announcement.refresh_from_db()
+        event.refresh_from_db()
+        self.assertEqual(announcement.title, "Upcoming Quiz")
+        self.assertEqual(announcement.event_date.isoformat(), "2026-12-10")
+        self.assertEqual(event.announcement_id, announcement.pk)
+        self.assertFalse(
+            Notification.objects.filter(
+                announcement=announcement,
+                kind=Notification.Kind.ANNOUNCEMENT_EDITED,
+            ).exists()
+        )
 
     def test_submission_uuid_cannot_be_reused_by_another_user(self):
         data = self.announcement_data()

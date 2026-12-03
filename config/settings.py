@@ -88,6 +88,7 @@ INSTALLED_APPS = [
     "apps.channels.apps.ChannelsConfig",
     "apps.discussions.apps.DiscussionsConfig",
     "apps.announcements.apps.AnnouncementsConfig",
+    "apps.notifications.apps.NotificationsConfig",
     "apps.moderation.apps.ModerationConfig",
 ]
 

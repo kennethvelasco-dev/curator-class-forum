@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+
+{% block title %}Notifications | Curator{% endblock %}
+
+{% block content %}
+<section class="account-page">
+    <article class="account-card">
+        <h1>Notifications</h1>
+        <ul class="notification-list">
+            {% for notification in notification_page %}
+                <li>
+                    <p>{{ notification.message }}</p>
+                    <p><a href="{{ notification.target_url }}">Open</a></p>
+                    <small>{{ notification.created_at|date:"M j, Y, g:i a" }}</small>
+                    {% if notification.is_read %}
+                        <p>Read</p>
+                    {% else %}
+                        <form method="post" action="{% url 'notifications:mark_read' notification.pk %}">
+                            {% csrf_token %}
+                            <button type="submit">Mark as read</button>
+                        </form>
+                    {% endif %}
+                </li>
+            {% empty %}
+                <li>No notifications yet.</li>
+            {% endfor %}
+        </ul>
+        <nav aria-label="Notification pages">
+            {% if notification_page.has_previous %}
+                <a href="?page={{ notification_page.previous_page_number }}">Newer notifications</a>
+            {% endif %}
+            {% if notification_page.has_next %}
+                <a href="?page={{ notification_page.next_page_number }}">Older notifications</a>
+            {% endif %}
+        </nav>
+    </article>
+</section>
+{% endblock %}

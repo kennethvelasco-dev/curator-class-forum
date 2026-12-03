@@ -5,6 +5,7 @@ from urllib.parse import urlencode
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
+from django.db.models import Q
 from django.core.paginator import Paginator
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
@@ -25,7 +26,7 @@ from apps.discussions.forms import (
     ThreadCreateForm,
     ThreadEditForm,
 )
-from apps.discussions.models import Reply, Thread
+from apps.discussions.models import ModerationStatus, Reply, Thread
 from apps.servers.models import Membership, MembershipStatus, Server
 from apps.servers.services.access import user_can_access_channel
 
@@ -86,7 +87,6 @@ def create_thread(request, server_id, channel_id):
         channel,
     ):
         raise Http404
-
     if request.method == "POST":
         form = ThreadCreateForm(request.POST)
 
@@ -136,6 +136,17 @@ def thread_detail(request, thread_id):
         channel,
     ):
         raise Http404
+    is_thread_author = thread.author_id == request.user.pk
+    if (
+        thread.moderation_status != ModerationStatus.VISIBLE
+        and not is_thread_author
+    ):
+        raise Http404
+    if (
+        request.method == "POST"
+        and thread.moderation_status != ModerationStatus.VISIBLE
+    ):
+        raise Http404
 
     if request.method == "POST":
         form = ReplyCreateForm(request.POST)
@@ -157,7 +168,10 @@ def thread_detail(request, thread_id):
                 )
             else:
                 reply_pages = Paginator(
-                    thread.replies.order_by("created_at", "pk"),
+                    thread.replies.filter(
+                        Q(moderation_status=ModerationStatus.VISIBLE)
+                        | Q(author_id=request.user.pk)
+                    ).order_by("created_at", "pk"),
                     REPLY_PAGE_SIZE,
                 )
                 if reply_pages.num_pages == 1:
@@ -172,7 +186,10 @@ def thread_detail(request, thread_id):
         form = ReplyCreateForm()
 
     reply_pages = Paginator(
-        thread.replies.order_by("created_at", "pk"),
+        thread.replies.filter(
+            Q(moderation_status=ModerationStatus.VISIBLE)
+            | Q(author_id=request.user.pk)
+        ).order_by("created_at", "pk"),
         REPLY_PAGE_SIZE,
     )
     reply_page = reply_pages.get_page(request.GET.get("replies_page"))
@@ -191,9 +208,16 @@ def thread_detail(request, thread_id):
                 "body": thread.body,
                 "created_at": thread.created_at,
                 "is_edited": thread.is_edited,
+                "moderation_status": thread.moderation_status,
+                "moderation_reason": (
+                    thread.moderation_reason if is_thread_author else ""
+                ),
             },
             "thread_identity": identities[0],
-            "is_thread_author": thread.author_id == request.user.pk,
+            "is_thread_author": is_thread_author,
+            "thread_is_moderated": (
+                thread.moderation_status != ModerationStatus.VISIBLE
+            ),
             "reply_items": [
                 {
                     "id": reply.pk,
@@ -201,6 +225,12 @@ def thread_detail(request, thread_id):
                     "created_at": reply.created_at,
                     "is_edited": reply.is_edited,
                     "is_author": reply.author_id == request.user.pk,
+                    "moderation_status": reply.moderation_status,
+                    "moderation_reason": (
+                        reply.moderation_reason
+                        if reply.author_id == request.user.pk
+                        else ""
+                    ),
                     "identity": identity,
                 }
                 for reply, identity in zip(replies, identities[1:])

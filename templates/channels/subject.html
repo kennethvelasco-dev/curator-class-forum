@@ -57,6 +57,9 @@
             <a href="{% url 'channels:edit_subject' server.pk channel.pk %}">
                 Edit Subject Channel
             </a>
+            · <a href="{% url 'moderation:report_queue' server.pk %}">
+                Review content reports
+            </a>
         </p>
     {% endif %}
 

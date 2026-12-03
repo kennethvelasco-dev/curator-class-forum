@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+
+{% block title %}Authorship view | Curator{% endblock %}
+
+{% block content %}
+<section class="subject-page">
+    <p class="eyebrow">{{ server.name }}</p>
+    {% if view_recorded %}
+    <h1>Authorship view recorded</h1>
+    <p><strong>Author:</strong> {{ identity.name }}</p>
+    <p><strong>Section:</strong> {{ identity.section|default:"Not provided" }}</p>
+    {% else %}
+    <h1>View anonymous authorship</h1>
+    <p>State the reason for this access. The author will be notified and this view will be audited.</p>
+    <form method="post" class="account-form">
+        {% csrf_token %}
+        {% for error in form.non_field_errors %}
+        <p class="form-error">{{ error }}</p>
+        {% endfor %}
+        {% for hidden in form.hidden_fields %}{{ hidden }}{% endfor %}
+        {% for field in form %}
+        <div class="form-field">
+            {{ field.label_tag }}
+            {{ field }}
+            {% for error in field.errors %}<p class="form-error">{{ error }}</p>{% endfor %}
+        </div>
+        {% endfor %}
+        <button type="submit" class="button">Record and view authorship</button>
+    </form>
+    {% endif %}
+</section>
+{% endblock %}
