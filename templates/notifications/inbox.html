@@ -6,19 +6,30 @@
 <section class="account-page">
     <article class="account-card">
         <h1>Notifications</h1>
+        {% for message in messages %}
+            <p class="notification-status" role="status">{{ message }}</p>
+        {% endfor %}
         <ul class="notification-list">
-            {% for notification in notification_page %}
-                <li>
-                    <p>{{ notification.message }}</p>
-                    <p><a href="{{ notification.target_url }}">Open</a></p>
-                    <small>{{ notification.created_at|date:"M j, Y, g:i a" }}</small>
-                    {% if notification.is_read %}
-                        <p>Read</p>
+            {% for item in notification_items %}
+                <li class="notification-history-entry{% if not item.notification.is_read %} notification-history-entry--unread{% endif %}">
+                    <p>{{ item.message }}</p>
+                    <time datetime="{{ item.timestamp_iso }}">{{ item.timestamp }}</time>
+                    {% if item.notification.is_read %}
+                        <p class="notification-entry-state">Read</p>
                     {% else %}
-                        <form method="post" action="{% url 'notifications:mark_read' notification.pk %}">
-                            {% csrf_token %}
-                            <button type="submit">Mark as read</button>
-                        </form>
+                        <p class="notification-entry-state">Unread</p>
+                    {% endif %}
+                    {% if item.target_url %}
+                    <form method="post" action="{{ item.open_url }}">
+                        {% csrf_token %}
+                        <button type="submit">Open notification</button>
+                    </form>
+                    {% endif %}
+                    {% if not item.notification.is_read %}
+                    <form method="post" action="{{ item.mark_read_url }}">
+                        {% csrf_token %}
+                        <button type="submit">Mark as read</button>
+                    </form>
                     {% endif %}
                 </li>
             {% empty %}

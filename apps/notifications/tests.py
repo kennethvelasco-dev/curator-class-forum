@@ -183,6 +183,154 @@ class NotificationStateTests(TestCase):
 
         self.assertEqual(unverified_response.status_code, 403)
 
+    def test_summary_returns_recipient_scoped_notification_actions(self):
+        self.client.force_login(self.first_user)
+
+        response = self.client.get(reverse("notifications:summary"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], "application/json")
+        self.assertEqual(response.json()["unread_count"], 1)
+        self.assertEqual(len(response.json()["items"]), 1)
+
+        item = response.json()["items"][0]
+        self.assertEqual(item["message"], self.first_notification.message)
+        self.assertTrue(item["target_available"])
+        self.assertFalse(item["is_read"])
+        self.assertEqual(
+            item["open_url"],
+            reverse(
+                "notifications:open",
+                kwargs={"notification_id": self.first_notification.pk},
+            ),
+        )
+        self.assertEqual(
+            item["mark_read_url"],
+            reverse(
+                "notifications:mark_read",
+                kwargs={"notification_id": self.first_notification.pk},
+            ),
+        )
+        self.assertNotIn(
+            self.second_notification.message,
+            str(response.json()),
+        )
+
+    def test_unavailable_thread_notification_hides_message_but_can_be_marked_read(self):
+        from apps.discussions.models import ModerationStatus, Thread
+
+        thread = Thread.objects.create(
+            channel=self.channel,
+            author=self.author,
+            title="Private moderated discussion",
+            body="This content should not be exposed.",
+        )
+        thread.moderation_status = ModerationStatus.HIDDEN
+        thread.moderation_reason = "Policy violation"
+        thread.save(
+            update_fields=("moderation_status", "moderation_reason"),
+        )
+
+        notification = Notification.objects.create(
+            user=self.first_user,
+            kind=Notification.Kind.MODERATION_OUTCOME,
+            message="Original private moderation notification",
+            event_key="moderation:hidden-thread-test",
+            thread=thread,
+        )
+        self.client.force_login(self.first_user)
+
+        summary_response = self.client.get(reverse("notifications:summary"))
+
+        self.assertEqual(summary_response.status_code, 200)
+        item = next(
+            entry
+            for entry in summary_response.json()["items"]
+            if entry["mark_read_url"]
+            == reverse(
+                "notifications:mark_read",
+                kwargs={"notification_id": notification.pk},
+            )
+        )
+        self.assertFalse(item["target_available"])
+        self.assertFalse(item["is_read"])
+        self.assertNotIn(
+            "Original private moderation notification",
+            item["message"],
+        )
+
+        inbox_response = self.client.get(reverse("notifications:inbox"))
+        self.assertContains(inbox_response, "This notification&#x27;s target is no longer available.")
+        self.assertNotContains(
+            inbox_response,
+            "Original private moderation notification",
+        )
+        self.assertContains(
+            inbox_response,
+            reverse(
+                "notifications:mark_read",
+                kwargs={"notification_id": notification.pk},
+            ),
+        )
+
+        mark_read_response = self.client.post(item["mark_read_url"])
+        self.assertRedirects(
+            mark_read_response,
+            reverse("notifications:inbox"),
+        )
+        notification.refresh_from_db()
+        self.assertTrue(notification.is_read)
+
+    def test_open_notification_marks_read_and_redirects_to_accessible_target(self):
+        self.client.force_login(self.first_user)
+
+        response = self.client.post(
+            reverse(
+                "notifications:open",
+                kwargs={"notification_id": self.first_notification.pk},
+            )
+        )
+
+        self.assertRedirects(
+            response,
+            self.first_notification.target_url,
+            fetch_redirect_response=False,
+        )
+        self.first_notification.refresh_from_db()
+        self.assertTrue(self.first_notification.is_read)
+
+    def test_open_notification_is_post_only_and_recipient_scoped(self):
+        self.client.force_login(self.first_user)
+        open_url = reverse(
+            "notifications:open",
+            kwargs={"notification_id": self.second_notification.pk},
+        )
+
+        get_response = self.client.get(open_url)
+        self.assertEqual(get_response.status_code, 405)
+
+        post_response = self.client.post(open_url)
+        self.assertEqual(post_response.status_code, 404)
+
+        self.second_notification.refresh_from_db()
+        self.assertFalse(self.second_notification.is_read)
+
+    def test_summary_requires_verified_login(self):
+        summary_url = reverse("notifications:summary")
+
+        anonymous_response = self.client.get(summary_url)
+        self.assertEqual(anonymous_response.status_code, 302)
+
+        unverified_user = User.objects.create_user(
+            email="summary-unverified@example.com",
+            password="StrongPass123",
+            full_name="Summary Unverified User",
+        )
+        self.client.force_login(unverified_user)
+
+        unverified_response = self.client.get(summary_url)
+        self.assertEqual(unverified_response.status_code, 403)
+
     def test_mark_read_is_post_only_and_recipient_scoped(self):
         self.client.force_login(self.first_user)
         mark_read_url = reverse(
@@ -199,7 +347,7 @@ class NotificationStateTests(TestCase):
         post_response = self.client.post(mark_read_url)
         self.assertRedirects(post_response, reverse("notifications:inbox"))
         read_inbox = self.client.get(reverse("notifications:inbox"))
-        self.assertContains(read_inbox, "<p>Read</p>")
+        self.assertContains(read_inbox, 'class="notification-entry-state">Read</p>')
         self.assertNotContains(read_inbox, "Mark as read")
         self.first_notification.refresh_from_db()
         self.assertTrue(self.first_notification.is_read)

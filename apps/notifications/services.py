@@ -2,11 +2,22 @@
 
 from hashlib import sha256
 
+from django.core.exceptions import ObjectDoesNotExist
 from django.db import DEFAULT_DB_ALIAS, transaction
+from django.urls import reverse
+from django.utils import timezone
+from django.utils.formats import date_format
 
+from apps.discussions.models import ModerationStatus
 from apps.notifications.models import Notification, NotificationKind
 from apps.servers.models import Membership, MembershipStatus
 from apps.servers.services.access import user_can_access_channel
+
+
+RECENT_NOTIFICATION_LIMIT = 8
+UNAVAILABLE_NOTIFICATION_MESSAGE = (
+    "This notification's target is no longer available."
+)
 
 
 def _active_recipients(
@@ -194,3 +205,118 @@ def mark_notification_as_read(*, user, notification_id):
             notification.is_read = True
             notification.save(update_fields=("is_read",))
     return notification
+
+
+def get_notification_target_url(*, notification, user):
+    """Return a target URL only when the recipient can still access it."""
+    if (
+        user is None
+        or not getattr(user, "is_authenticated", False)
+        or not getattr(user, "is_active", False)
+        or not getattr(user, "is_email_verified", False)
+    ):
+        return None
+
+    try:
+        if notification.announcement_id is not None:
+            channel = notification.announcement.subject_channel
+
+        elif notification.reply_id is not None:
+            reply = notification.reply
+            thread = reply.thread
+            channel = thread.channel
+
+            if (
+                thread.moderation_status != ModerationStatus.VISIBLE
+                and thread.author_id != user.pk
+            ):
+                return None
+
+            if (
+                reply.moderation_status != ModerationStatus.VISIBLE
+                and reply.author_id != user.pk
+            ):
+                return None
+
+        elif notification.thread_id is not None:
+            thread = notification.thread
+            channel = thread.channel
+
+            if (
+                thread.moderation_status != ModerationStatus.VISIBLE
+                and thread.author_id != user.pk
+            ):
+                return None
+
+        else:
+            return None
+
+    except ObjectDoesNotExist:
+        return None
+
+    if not user_can_access_channel(user, channel):
+        return None
+
+    return notification.target_url
+
+
+def get_notification_display_item(*, notification, user):
+    target_url = get_notification_target_url(
+        notification=notification,
+        user=user,
+    )
+    return {
+        "notification": notification,
+        "message": (
+            notification.message
+            if target_url is not None
+            else UNAVAILABLE_NOTIFICATION_MESSAGE
+        ),
+        "target_url": target_url,
+        "open_url": reverse(
+            "notifications:open",
+            kwargs={"notification_id": notification.pk},
+        ),
+        "mark_read_url": reverse(
+            "notifications:mark_read",
+            kwargs={"notification_id": notification.pk},
+        ),
+        "timestamp": date_format(
+            timezone.localtime(notification.created_at),
+            "M j, Y, g:i a",
+        ),
+        "timestamp_iso": timezone.localtime(
+            notification.created_at,
+        ).isoformat(),
+    }
+
+
+def get_notification_center_data(*, user):
+    if (
+        user is None
+        or not getattr(user, "is_authenticated", False)
+        or not getattr(user, "is_active", False)
+        or not getattr(user, "is_email_verified", False)
+    ):
+        return {"unread_count": 0, "items": []}
+
+    notifications = Notification.objects.filter(user_id=user.pk)
+    unread_count = notifications.filter(is_read=False).count()
+    recent_notifications = (
+        notifications.select_related(
+            "announcement__subject_channel__server",
+            "reply__thread__channel__server",
+            "thread__channel__server",
+        )
+        .order_by("-created_at", "-pk")[:RECENT_NOTIFICATION_LIMIT]
+    )
+    return {
+        "unread_count": unread_count,
+        "items": [
+            get_notification_display_item(
+                notification=notification,
+                user=user,
+            )
+            for notification in recent_notifications
+        ],
+    }
