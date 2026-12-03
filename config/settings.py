@@ -88,6 +88,7 @@ INSTALLED_APPS = [
     "apps.channels.apps.ChannelsConfig",
     "apps.discussions.apps.DiscussionsConfig",
     "apps.announcements.apps.AnnouncementsConfig",
+    "apps.notifications.apps.NotificationsConfig",
     "apps.moderation.apps.ModerationConfig",
 ]
 
@@ -129,6 +130,7 @@ TEMPLATES = [
                 "django.template.context_processors.request",
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
+                "apps.notifications.context_processors.notification_context",
             ],
         },
     },

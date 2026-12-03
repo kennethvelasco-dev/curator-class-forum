@@ -74,6 +74,7 @@ def create_announcement(request, server_id):
                         raise Http404
 
                     submission_id = form.cleaned_data["submission_id"]
+                    created = False
 
                     existing = Announcement.objects.filter(
                         submission_id=submission_id,
@@ -139,6 +140,21 @@ def create_announcement(request, server_id):
                             form.add_error(None, error)
             else:
                 if not form.errors:
+                    if created:
+                        published = announcement
+
+                        def _notify_published():
+                            from core.sprint4_integrations import (
+                                dispatch_in_app_event,
+                            )
+
+                            dispatch_in_app_event(
+                                event_name="announcement.published",
+                                source_object=published,
+                                actor=request.user,
+                            )
+
+                        transaction.on_commit(_notify_published, robust=True)
                     messages.success(
                         request,
                         "Announcement published successfully.",
@@ -229,6 +245,22 @@ def edit_announcement(request, server_id, announcement_id):
         )
 
     if changed:
+        refreshed = (
+            Announcement.objects.select_related("subject_channel")
+            .filter(pk=announcement.pk)
+            .first()
+        )
+        if refreshed is not None:
+            from core.sprint4_integrations import dispatch_in_app_event
+
+            def _notify_edited():
+                dispatch_in_app_event(
+                    event_name="announcement.edited",
+                    source_object=refreshed,
+                    actor=request.user,
+                )
+
+            transaction.on_commit(_notify_edited, robust=True)
         messages.success(request, "Announcement updated successfully.")
     else:
         messages.info(request, "No changes were made.")

@@ -13,6 +13,34 @@
         <a class="brand" href="{% url 'core:home' %}">Curator</a>
         <span class="brand-caption">Class Forum</span>
         {% if user.is_authenticated %}
+            <details class="notification-menu">
+                <summary aria-label="{{ notification_unread_count }} unread notifications">
+                    <span aria-hidden="true">Bell</span>
+                    {% if notification_unread_count %}
+                        <span class="notification-badge">{{ notification_unread_count }}</span>
+                    {% endif %}
+                </summary>
+                <div class="notification-dropdown">
+                    <div class="notification-dropdown-header">
+                        <strong>Notifications</strong>
+                        <a href="{% url 'notifications:history' %}">View all</a>
+                    </div>
+                    {% if recent_notifications %}
+                        {% for notification in recent_notifications %}
+                            <form method="post" action="{% url 'notifications:mark_read' notification.pk %}">
+                                {% csrf_token %}
+                                <button class="notification-dropdown-item{% if not notification.is_read %} is-unread{% endif %}" type="submit">
+                                    <strong>{{ notification.title }}</strong>
+                                    <span>{{ notification.message }}</span>
+                                    <time datetime="{{ notification.created_at|date:'c' }}">{{ notification.created_at|timesince }} ago</time>
+                                </button>
+                            </form>
+                        {% endfor %}
+                    {% else %}
+                        <p class="notification-empty">No notifications</p>
+                    {% endif %}
+                </div>
+            </details>
             <a class="account-nav" href="{% url 'accounts:dashboard' %}">My account</a>
         {% else %}
             <a class="account-nav" href="{% url 'accounts:login' %}">Sign in</a>
