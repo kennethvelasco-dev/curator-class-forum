@@ -5,6 +5,12 @@ from django.core.exceptions import ValidationError
 from django.db import models
 
 
+class ModerationStatus(models.TextChoices):
+    VISIBLE = "visible", "Visible"
+    HIDDEN = "hidden", "Hidden"
+    REMOVED = "removed", "Removed"
+
+
 def _ensure_author_can_access_channel(author, channel):
     from apps.servers.services.access import user_can_access_channel
 
@@ -27,6 +33,12 @@ class Thread(models.Model):
     body = models.TextField()
     is_anonymous = models.BooleanField(default=False)
     is_edited = models.BooleanField(default=False)
+    moderation_status = models.CharField(
+        max_length=16,
+        choices=ModerationStatus.choices,
+        default=ModerationStatus.VISIBLE,
+    )
+    moderation_reason = models.TextField(blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -36,6 +48,27 @@ class Thread(models.Model):
 
     def __str__(self):
         return self.title
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(moderation_status__in=ModerationStatus.values),
+                name="discussion_thread_moderation_status_valid",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(
+                        moderation_status=ModerationStatus.VISIBLE,
+                        moderation_reason="",
+                    )
+                    | (
+                        ~models.Q(moderation_status=ModerationStatus.VISIBLE)
+                        & ~models.Q(moderation_reason="")
+                    )
+                ),
+                name="discussion_thread_moderation_reason_consistent",
+            ),
+        ]
 
 
 class Reply(models.Model):
@@ -52,6 +85,12 @@ class Reply(models.Model):
     body = models.TextField()
     is_anonymous = models.BooleanField(default=False)
     is_edited = models.BooleanField(default=False)
+    moderation_status = models.CharField(
+        max_length=16,
+        choices=ModerationStatus.choices,
+        default=ModerationStatus.VISIBLE,
+    )
+    moderation_reason = models.TextField(blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     submission_key = models.UUIDField(null=True, blank=True)
@@ -61,6 +100,23 @@ class Reply(models.Model):
             models.UniqueConstraint(
                 fields=("thread", "author", "submission_key"),
                 name="unique_reply_submission_per_author_thread",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(moderation_status__in=ModerationStatus.values),
+                name="discussion_reply_moderation_status_valid",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(
+                        moderation_status=ModerationStatus.VISIBLE,
+                        moderation_reason="",
+                    )
+                    | (
+                        ~models.Q(moderation_status=ModerationStatus.VISIBLE)
+                        & ~models.Q(moderation_reason="")
+                    )
+                ),
+                name="discussion_reply_moderation_reason_consistent",
             ),
         ]
 

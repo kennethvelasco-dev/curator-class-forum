@@ -9,7 +9,7 @@ from django.contrib import messages
 from django.contrib.auth import get_user_model
 from django.core import signing
 from django.db import IntegrityError, transaction
-from django.db.models import Count, F, OuterRef, Subquery
+from django.db.models import Count, F, OuterRef, Q, Subquery
 from django.db.models.functions import Coalesce
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
@@ -28,7 +28,7 @@ from apps.channels.forms import (
 )
 from apps.channels.models import Channel, ChannelType
 from apps.discussions.anonymity.service import resolve_thread_identities
-from apps.discussions.models import Reply
+from apps.discussions.models import ModerationStatus, Reply
 from apps.servers.context import get_active_memberships
 from apps.servers.models import (
     Membership,
@@ -392,10 +392,18 @@ def subject_channel(request, server_id, channel_id):
             thread_id=OuterRef("pk"),
             created_at__lte=snapshot,
         )
+        .filter(
+            Q(moderation_status=ModerationStatus.VISIBLE)
+            | Q(author_id=request.user.pk)
+        )
         .order_by("-created_at", "-pk")
     )
     threads_query = (
         channel.threads.filter(created_at__lte=snapshot)
+        .filter(
+            Q(moderation_status=ModerationStatus.VISIBLE)
+            | Q(author_id=request.user.pk)
+        )
         .annotate(
             last_activity=Coalesce(
                 Subquery(latest_reply.values("created_at")[:1]),
@@ -419,6 +427,10 @@ def subject_channel(request, server_id, channel_id):
             Reply.objects.filter(
                 thread_id__in=[thread.pk for thread in threads],
                 created_at__lte=snapshot,
+            )
+            .filter(
+                Q(moderation_status=ModerationStatus.VISIBLE)
+                | Q(author_id=request.user.pk)
             )
             .values("thread_id")
             .annotate(total=Count("pk"))

@@ -2,9 +2,9 @@
 
 from hashlib import sha256
 
-from django.db import transaction
+from django.db import DEFAULT_DB_ALIAS, transaction
 
-from apps.notifications.models import Notification
+from apps.notifications.models import Notification, NotificationKind
 from apps.servers.models import Membership, MembershipStatus
 from apps.servers.services.access import user_can_access_channel
 
@@ -124,6 +124,64 @@ def notify_reply_created(reply):
         message="New reply in: {}".format(thread.title),
         reply=reply,
     )
+
+
+def notify_moderation_outcome(*, report, audit):
+    """Notify only the owner of the content receiving a moderation decision."""
+    if report.pk is None or audit.pk is None:
+        raise ValueError("Persisted report and audit records are required.")
+    if (
+        audit.report_id != report.pk
+        or report.outcome not in ("hidden", "removed")
+        or audit.action != report.outcome
+    ):
+        raise ValueError("The audit record does not match the moderation outcome.")
+    if report.thread_id is not None:
+        recipient_id = report.thread.author_id
+        target = {"thread": report.thread, "reply": None}
+        target_name = "thread"
+    elif report.reply_id is not None:
+        recipient_id = report.reply.author_id
+        target = {"thread": None, "reply": report.reply}
+        target_name = "reply"
+    else:
+        raise ValueError("The moderation report must identify its content.")
+    outcome = "removed" if report.outcome == "removed" else "hidden"
+    db_alias = audit._state.db or DEFAULT_DB_ALIAS
+    with transaction.atomic(using=db_alias):
+        Notification.objects.using(db_alias).get_or_create(
+            user_id=recipient_id,
+            event_key=f"moderation-audit:{audit.pk}",
+            defaults={
+                **target,
+                "kind": NotificationKind.MODERATION_OUTCOME,
+                "message": (
+                    f"Your {target_name} was {outcome} by a moderator. "
+                    f"Reason: {report.outcome_reason}"
+                ),
+            },
+        )
+
+
+def notify_authorship_view(*, audit):
+    """Notify the anonymous author without disclosing the viewer's identity."""
+    if (
+        audit.pk is None
+        or audit.reply_id is None
+        or audit.action != "authorship_viewed"
+    ):
+        raise ValueError("A persisted authorship-view audit record is required.")
+    db_alias = audit._state.db or DEFAULT_DB_ALIAS
+    with transaction.atomic(using=db_alias):
+        Notification.objects.using(db_alias).get_or_create(
+            user_id=audit.reply.author_id,
+            event_key=f"moderation-audit:{audit.pk}",
+            defaults={
+                "kind": NotificationKind.AUTHORSHIP_VIEWED,
+                "message": "Your identity was viewed for an anonymous reply.",
+                "reply_id": audit.reply_id,
+            },
+        )
 
 
 def mark_notification_as_read(*, user, notification_id):

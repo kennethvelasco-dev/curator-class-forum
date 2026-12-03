@@ -172,3 +172,38 @@ class AnnouncementScheduleDowngradeTests(TransactionTestCase):
                 name=self.migrate_to[1],
             ).exists()
         )
+
+    def test_forward_migration_preserves_existing_announcement_data(self):
+        targets = self.downgrade_targets()
+        executor = MigrationExecutor(connection)
+        executor.migrate(targets)
+
+        historical_apps = executor.loader.project_state(targets).apps
+        HistoricalAnnouncement = historical_apps.get_model(
+            "announcements",
+            "Announcement",
+        )
+        existing = HistoricalAnnouncement.objects.create(
+            subject_channel_id=self.channel.pk,
+            author_id=self.user.pk,
+            title="Existing scheduled announcement",
+            body="Preserve this content during migration.",
+            tag=AnnouncementTag.GENERAL,
+            class_status="",
+            event_date=date(2026, 12, 10),
+            event_time=time(9, 30),
+            location_or_link="Room 201",
+        )
+        existing_id = existing.pk
+
+        MigrationExecutor(connection).migrate(self.current_targets)
+
+        migrated = Announcement.objects.get(pk=existing_id)
+        self.assertEqual(migrated.subject_channel_id, self.channel.pk)
+        self.assertEqual(migrated.author_id, self.user.pk)
+        self.assertEqual(migrated.title, "Existing scheduled announcement")
+        self.assertEqual(migrated.body, "Preserve this content during migration.")
+        self.assertEqual(migrated.tag, AnnouncementTag.GENERAL)
+        self.assertEqual(migrated.event_date, date(2026, 12, 10))
+        self.assertEqual(migrated.event_time, time(9, 30))
+        self.assertEqual(migrated.location_or_link, "Room 201")

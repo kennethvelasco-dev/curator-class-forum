@@ -9,6 +9,8 @@ class NotificationKind(models.TextChoices):
     ANNOUNCEMENT_PUBLISHED = "announcement_published", "Announcement published"
     ANNOUNCEMENT_EDITED = "announcement_edited", "Announcement edited"
     THREAD_REPLY = "thread_reply", "Thread reply"
+    MODERATION_OUTCOME = "moderation_outcome", "Moderation outcome"
+    AUTHORSHIP_VIEWED = "authorship_viewed", "Authorship viewed"
 
 
 class Notification(models.Model):
@@ -20,7 +22,7 @@ class Notification(models.Model):
         related_name="notifications",
     )
     kind = models.CharField(max_length=32, choices=Kind.choices)
-    message = models.CharField(max_length=512)
+    message = models.CharField(max_length=2200)
     event_key = models.CharField(max_length=160)
     announcement = models.ForeignKey(
         "announcements.Announcement",
@@ -31,6 +33,13 @@ class Notification(models.Model):
     )
     reply = models.ForeignKey(
         "discussions.Reply",
+        on_delete=models.CASCADE,
+        related_name="notifications",
+        null=True,
+        blank=True,
+    )
+    thread = models.ForeignKey(
+        "discussions.Thread",
         on_delete=models.CASCADE,
         related_name="notifications",
         null=True,
@@ -55,10 +64,30 @@ class Notification(models.Model):
                         ),
                         announcement__isnull=False,
                         reply__isnull=True,
+                        thread__isnull=True,
                     )
                     | models.Q(
                         kind=NotificationKind.THREAD_REPLY,
                         announcement__isnull=True,
+                        reply__isnull=False,
+                        thread__isnull=True,
+                    )
+                    | models.Q(
+                        kind=NotificationKind.MODERATION_OUTCOME,
+                        announcement__isnull=True,
+                        thread__isnull=False,
+                        reply__isnull=True,
+                    )
+                    | models.Q(
+                        kind=NotificationKind.MODERATION_OUTCOME,
+                        announcement__isnull=True,
+                        thread__isnull=True,
+                        reply__isnull=False,
+                    )
+                    | models.Q(
+                        kind=NotificationKind.AUTHORSHIP_VIEWED,
+                        announcement__isnull=True,
+                        thread__isnull=True,
                         reply__isnull=False,
                     )
                 ),
@@ -87,6 +116,11 @@ class Notification(models.Model):
             return reverse(
                 "discussions:thread_detail",
                 kwargs={"thread_id": self.reply.thread_id},
+            )
+        if self.thread_id:
+            return reverse(
+                "discussions:thread_detail",
+                kwargs={"thread_id": self.thread_id},
             )
         raise ValueError("A notification must have a target.")
 

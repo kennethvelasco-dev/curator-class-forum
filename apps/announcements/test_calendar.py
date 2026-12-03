@@ -143,6 +143,22 @@ class CalendarEventModelTests(CalendarFixtureMixin, TestCase):
 
 
 class CalendarSynchronizationTests(CalendarFixtureMixin, TestCase):
+    def test_unrelated_announcement_save_does_not_dispatch_sync_signal(self):
+        announcement = self.make_announcement()
+
+        with patch.object(
+            announcement_calendar_sync_requested,
+            "send",
+            wraps=announcement_calendar_sync_requested.send,
+        ) as signal_send:
+            announcement.title = "An unrelated model save"
+            announcement.save(update_fields=("title",))
+
+        signal_send.assert_not_called()
+        self.assertFalse(
+            CalendarEvent.objects.filter(announcement=announcement).exists()
+        )
+
     def test_eligible_announcement_sync_is_idempotent(self):
         announcement = self.make_announcement()
 

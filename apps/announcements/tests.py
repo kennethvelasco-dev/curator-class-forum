@@ -20,12 +20,14 @@ from apps.announcements.models import (
     CALENDAR_TAGS,
     Announcement,
     AnnouncementTag,
+    CalendarEvent,
     ClassStatus,
 )
 from apps.announcements.pagination import ANNOUNCEMENT_CURSOR_SALT
 from apps.channels.models import Channel, ChannelType
 from apps.discussions.models import Thread
 from apps.notifications.models import Notification
+from apps.notifications import services as notification_services
 from apps.servers.models import (
     Membership,
     MembershipRole,
@@ -189,6 +191,75 @@ class AnnouncementFormTests(TestCase):
 
         self.assertTrue(form.is_valid(), form.errors)
 
+    def test_form_rejects_blank_required_title_and_body(self):
+        form = AnnouncementForm(
+            data=self.valid_data(title="", body=""),
+            server=self.server,
+        )
+
+        self.assertFalse(form.is_valid())
+        self.assertIn("title", form.errors)
+        self.assertIn("body", form.errors)
+
+    def test_form_enforces_title_and_location_length_boundaries(self):
+        boundary_cases = (
+            ("title", 255, True),
+            ("title", 256, False),
+            ("location_or_link", 500, True),
+            ("location_or_link", 501, False),
+        )
+
+        for field, length, expected_validity in boundary_cases:
+            with self.subTest(field=field, length=length):
+                form = AnnouncementForm(
+                    data=self.valid_data(**{field: "x" * length}),
+                    server=self.server,
+                )
+
+                self.assertEqual(form.is_valid(), expected_validity, form.errors)
+
+    def test_form_accepts_leap_day_and_clock_boundaries(self):
+        for event_date, event_time in (
+            ("2028-02-29", "00:00"),
+            ("2026-12-31", "23:59"),
+        ):
+            with self.subTest(event_date=event_date, event_time=event_time):
+                form = AnnouncementForm(
+                    data=self.valid_data(
+                        tag=AnnouncementTag.QUIZ,
+                        event_date=event_date,
+                        event_time=event_time,
+                    ),
+                    server=self.server,
+                )
+
+                self.assertTrue(form.is_valid(), form.errors)
+
+    def test_form_rejects_invalid_date_and_clock_boundaries(self):
+        invalid_schedules = (
+            (
+                {"event_date": "2026-02-29", "event_time": "09:30"},
+                "event_date",
+            ),
+            (
+                {"event_date": "2026-12-10", "event_time": "24:00"},
+                "event_time",
+            ),
+        )
+
+        for schedule, expected_error in invalid_schedules:
+            with self.subTest(schedule=schedule):
+                form = AnnouncementForm(
+                    data=self.valid_data(
+                        tag=AnnouncementTag.QUIZ,
+                        **schedule,
+                    ),
+                    server=self.server,
+                )
+
+                self.assertFalse(form.is_valid())
+                self.assertIn(expected_error, form.errors)
+
     def test_class_status_announcement_requires_a_status(self):
         form = AnnouncementForm(
             data=self.valid_data(tag=AnnouncementTag.CLASS_STATUS),
@@ -248,17 +319,23 @@ class AnnouncementFormTests(TestCase):
                 self.assertIsNone(form.cleaned_data["event_time"])
 
     def test_optional_schedule_fields_must_be_provided_together(self):
-        form = AnnouncementForm(
-            data=self.valid_data(
-                tag=AnnouncementTag.GENERAL,
-                event_date="2026-12-10",
-                event_time="",
-            ),
-            server=self.server,
+        partial_schedules = (
+            ({"event_date": "2026-12-10", "event_time": ""}, "event_time"),
+            ({"event_date": "", "event_time": "09:30"}, "event_date"),
         )
 
-        self.assertFalse(form.is_valid())
-        self.assertIn("event_time", form.errors)
+        for schedule, expected_error in partial_schedules:
+            with self.subTest(schedule=schedule):
+                form = AnnouncementForm(
+                    data=self.valid_data(
+                        tag=AnnouncementTag.GENERAL,
+                        **schedule,
+                    ),
+                    server=self.server,
+                )
+
+                self.assertFalse(form.is_valid())
+                self.assertIn(expected_error, form.errors)
 
     def test_all_class_status_subchoices_are_valid(self):
         for class_status in ClassStatus.values:
@@ -679,6 +756,83 @@ class AnnouncementPublishingTests(TestCase):
         self.assertFalse(
             Notification.objects.filter(
                 user=self.officer,
+                kind=Notification.Kind.ANNOUNCEMENT_EDITED,
+            ).exists()
+        )
+
+    def test_publish_notification_failure_rolls_back_announcement_and_event(self):
+        self.client.force_login(self.officer)
+        original_dispatch = notification_services.notify_announcement_published
+
+        def dispatch_then_fail(announcement):
+            created = original_dispatch(announcement)
+            self.assertTrue(created)
+            raise RuntimeError("simulated notification failure")
+
+        with patch(
+            "apps.announcements.views.notify_announcement_published",
+            side_effect=dispatch_then_fail,
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "simulated notification failure",
+            ):
+                self.client.post(self.url, self.announcement_data())
+
+        self.assertEqual(Announcement.objects.count(), 0)
+        self.assertEqual(CalendarEvent.objects.count(), 0)
+        self.assertEqual(Notification.objects.count(), 0)
+
+    def test_edit_notification_failure_rolls_back_announcement_and_event(self):
+        self.client.force_login(self.officer)
+        publish_response = self.client.post(
+            self.url,
+            self.announcement_data(),
+        )
+        self.assertRedirects(
+            publish_response,
+            self.channel_announcements_url(),
+        )
+        announcement = Announcement.objects.get()
+        event = CalendarEvent.objects.get(announcement=announcement)
+        version_token = self.announcement_edit_version_token(announcement)
+        original_dispatch = notification_services.notify_announcement_edited
+
+        def dispatch_then_fail(edited_announcement, *, version_token):
+            created = original_dispatch(
+                edited_announcement,
+                version_token=version_token,
+            )
+            self.assertTrue(created)
+            raise RuntimeError("simulated notification failure")
+
+        with patch.object(
+            announcement_services,
+            "notify_announcement_edited",
+            side_effect=dispatch_then_fail,
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "simulated notification failure",
+            ):
+                self.client.post(
+                    self.announcement_edit_url(announcement),
+                    self.announcement_edit_data(
+                        announcement,
+                        version_token=version_token,
+                        title="Updated Quiz",
+                        event_date="2026-12-17",
+                    ),
+                )
+
+        announcement.refresh_from_db()
+        event.refresh_from_db()
+        self.assertEqual(announcement.title, "Upcoming Quiz")
+        self.assertEqual(announcement.event_date.isoformat(), "2026-12-10")
+        self.assertEqual(event.announcement_id, announcement.pk)
+        self.assertFalse(
+            Notification.objects.filter(
+                announcement=announcement,
                 kind=Notification.Kind.ANNOUNCEMENT_EDITED,
             ).exists()
         )

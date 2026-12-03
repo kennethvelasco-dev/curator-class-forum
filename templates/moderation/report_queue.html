@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+
+{% block title %}Reported content | Curator{% endblock %}
+
+{% block content %}
+<section class="subject-page">
+    <p class="eyebrow">{{ server.name }}</p>
+    <h1>Reported content</h1>
+    {% if can_view_audit_log %}
+    <p><a href="{% url 'moderation:audit_log' server.pk %}">Review audit log</a></p>
+    {% endif %}
+    {% for report in reports %}
+    <article class="thread-card">
+        <h2>{{ report.reason }}</h2>
+        <p>{{ report.target_label }}: {{ report.target_title }}</p>
+        <p>Reported {{ report.created_at|date:"M d, Y - h:i A" }}</p>
+        {% if not report.is_pending %}
+        <p>Outcome: {{ report.outcome }}</p>
+        {% if can_decide %}
+        <p>Decision reason: {{ report.outcome_reason }}</p>
+        {% endif %}
+        {% elif can_decide %}
+        <p><a href="{% url 'moderation:decide_report' report.id %}">Review report</a></p>
+        {% endif %}
+        {% if can_view_authorship and report.is_anonymous_reply %}
+        <p><a href="{% url 'moderation:view_authorship' report.id %}">View authorship</a></p>
+        {% endif %}
+    </article>
+    {% empty %}
+    <p class="muted">No content reports have been filed.</p>
+    {% endfor %}
+</section>
+{% endblock %}

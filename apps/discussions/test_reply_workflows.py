@@ -11,6 +11,7 @@ from apps.discussions.anonymity.models import ThreadAlias
 from apps.discussions.anonymity.service import AliasAllocationError
 from apps.discussions.models import Reply, Thread
 from apps.notifications.models import Notification
+from apps.notifications.services import notify_reply_created
 from apps.servers.models import (
     Membership,
     MembershipRole,
@@ -171,6 +172,35 @@ class ThreadReplyWorkflowTests(TestCase):
 
         self.assertEqual(response.status_code, 200)
         self.assertFalse(Reply.objects.filter(thread=self.thread).exists())
+        self.assertEqual(Notification.objects.count(), 0)
+
+    def test_notification_failure_rolls_back_reply_and_notification(self):
+        original_dispatch = notify_reply_created
+
+        def dispatch_then_fail(reply):
+            created = original_dispatch(reply)
+            self.assertTrue(created)
+            raise RuntimeError("simulated notification failure")
+
+        with mock.patch(
+            "apps.discussions.anonymity.posting.notify_reply_created",
+            side_effect=dispatch_then_fail,
+        ):
+            with self.assertRaisesRegex(
+                RuntimeError,
+                "simulated notification failure",
+            ):
+                self.client.post(
+                    self.url,
+                    self.reply_data("Reply that must roll back"),
+                )
+
+        self.assertFalse(
+            Reply.objects.filter(
+                thread=self.thread,
+                body="Reply that must roll back",
+            ).exists()
+        )
         self.assertEqual(Notification.objects.count(), 0)
 
     def test_alias_capacity_error_is_recoverable_and_does_not_save_reply(self):

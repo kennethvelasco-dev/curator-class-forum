@@ -10,4 +10,5 @@ urlpatterns = [
     path("discussions/", include("apps.discussions.urls")),
     path("announcements/", include("apps.announcements.urls")),
     path("moderation/", include("apps.moderation.urls")),
+    path("notifications/", include("apps.notifications.urls")),
 ]

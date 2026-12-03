@@ -12,6 +12,13 @@
             {% include "discussions/_identity.html" with identity=thread_identity %}
         </p>
         <div class="thread-body">{{ thread.body|linebreaks }}</div>
+        {% if is_thread_author and thread_is_moderated %}
+        <p class="form-error">
+            This thread was {{ thread.moderation_status }}. Reason: {{ thread.moderation_reason }}
+        </p>
+        {% elif not thread_is_moderated %}
+        <p><a href="{% url 'moderation:report_thread' thread.id %}">Report thread</a></p>
+        {% endif %}
         <time datetime="{{ thread.created_at|date:'c' }}">
             {{ thread.created_at|date:"M d, Y - h:i A" }}
             {% if thread.is_edited %}(Edited){% endif %}
@@ -32,6 +39,13 @@
                     {% include "discussions/_identity.html" with identity=item.identity %}
                 </p>
                 <div class="reply-body">{{ item.body|linebreaks }}</div>
+                {% if item.is_author and item.moderation_status != "visible" %}
+                <p class="form-error">
+                    This reply was {{ item.moderation_status }}. Reason: {{ item.moderation_reason }}
+                </p>
+                {% elif item.moderation_status == "visible" %}
+                <p><a href="{% url 'moderation:report_reply' item.id %}">Report reply</a></p>
+                {% endif %}
                 <time datetime="{{ item.created_at|date:'c' }}">
                     {{ item.created_at|date:"M d, Y - h:i A" }}
                     {% if item.is_edited %}(Edited){% endif %}
@@ -61,6 +75,7 @@
         {% endif %}
     </section>
 
+    {% if not thread_is_moderated %}
     <section class="reply-form-section">
         <h2>Reply</h2>
         <form method="post" class="account-form">
@@ -82,6 +97,7 @@
             <button type="submit" class="button">Post Reply</button>
         </form>
     </section>
+    {% endif %}
 </section>
 <script src="{% static 'js/discussion-replies.js' %}" defer></script>
 {% endblock %}
