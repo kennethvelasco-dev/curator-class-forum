@@ -3,6 +3,14 @@
 Private CoR storage backends (filesystem + Supabase S3) are already implemented
 on baseline `95015ed`. This residual checklist covers host deployment only.
 
+Before enabling Supabase CoR storage, complete the read-only legacy-reference
+audit in [docs/cor-storage-operations.md](./cor-storage-operations.md) against
+the target database and verify the provenance of any bare references. Keep the
+filesystem storage root mounted and accessible for reads and deletions while
+any `fs:` or verified legacy filesystem references remain. Switching the
+backend changes the destination for new uploads; it does not migrate or make
+existing filesystem references available from Supabase.
+
 ## External verification (not claimed by code patches)
 
 1. Staging URL and revision recorded
@@ -52,6 +60,9 @@ blocked until credentials and host access are available.
 - `POSTGRES_SSLMODE=verify-full` explicitly enforces full PostgreSQL
   certificate and hostname verification.
 - `DJANGO_SECRET_KEY`, `DJANGO_ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS`
+- `DJANGO_TRUST_PROXY_SSL_HEADER=True` explicitly trusts Render's
+  `X-Forwarded-Proto` header. Only enable this when the app is reachable through
+  Render's trusted proxy and direct requests cannot spoof or bypass that proxy.
 - `PRIVATE_COR_STORAGE_BACKEND=supabase_s3`
 - `SUPABASE_COR_BUCKET`: exact name of the private Supabase Storage bucket
 - `SUPABASE_S3_ENDPOINT`: HTTPS Supabase S3-compatible endpoint
@@ -71,6 +82,12 @@ Production settings enable WhiteNoise after Django's security
 middleware and collect compressed, manifest-hashed assets into `staticfiles/`.
 Local `DEBUG=True` keeps Django's regular static-file storage and does not add
 WhiteNoise middleware.
+
+Render terminates TLS at its proxy and forwards the original scheme in
+`X-Forwarded-Proto`; this service explicitly opts in through
+`DJANGO_TRUST_PROXY_SSL_HEADER=True`. Verify the proxy boundary and forwarded
+header behavior for the deployed service before relying on proxy-derived HTTPS
+security checks.
 
 ## Supabase PostgreSQL CA Secret File
 
@@ -98,32 +115,33 @@ or disable certificate verification to work around CA provisioning errors.
 
 ## Announcement migration deployment compatibility
 
-The announcement migration sequence now uses an expand-compatible database
-shape. `announcements.0002_remove_announcement_server_and_more` removes the
-legacy `server` field from Django's migration state but keeps its nullable
-physical database column. It no longer makes schedule fields non-null or rejects
-existing unscheduled rows. The database keeps `submission_id` nullable for old
-writers that do not send it. Migration `0005_announcement_worker_compatibility`
-adds or synchronizes the physical legacy `server_id` column and installs a
-trigger so writes from both current code and older server-aware code keep it in
-sync with `subject_channel`. The current model still generates a UUID for
-`submission_id`; the database-only nullable setting is for older writers that
-do not know about that field.
+The announcement migration sequence preserves the original, shared
+`0002_remove_announcement_server_and_more` migration. That migration removes
+the legacy `server` field and its physical column, requires schedule fields,
+and populates `submission_id`; `0004` subsequently allows valid unscheduled
+General and Learning Material announcements. Migration
+`0005_announcement_worker_compatibility` then makes `event_date`,
+`event_time`, and `submission_id` physically nullable, restores a database-only
+legacy `server_id` column, installs subject-channel and synchronization
+triggers, and backfills existing compatibility values. The model generates a
+UUID for new `submission_id` values while accepting null IDs written by older
+workers.
 
-The new path therefore preserves valid General and Learning Material
-announcements with no schedule, and lets old and new application versions use
-the database schema during a normal rollout. The `0005` migration is atomic on
-the supported PostgreSQL and SQLite backends. On SQLite, changing
-`submission_id` nullability can rebuild the announcement table and remove
-triggers attached to it. The migration reinstalls the subject-channel
-validation and legacy `server_id` synchronization triggers after that rebuild.
-PostgreSQL alters the column without SQLite's table-rebuild behavior, so SQLite
-trigger preservation does not by itself establish PostgreSQL migration
-compatibility. The migration also repairs databases where
-the earlier version of migration `0002` had already removed the physical
-`server_id` column and made `submission_id` non-null. The old `0004` reverse
-guard remains conservative for databases whose historical pre-`0004` schema
-required schedule values; do not bypass it or invent dates/times during
+Migration `0006_repair_announcement_compatibility` repeats the repair for
+databases that already recorded an earlier version of `0005`. It repairs
+physical nullability, reinstalls triggers, then reconciles existing
+`server_id` values. On SQLite, a table rebuild may remove triggers attached to
+the announcement table; migrations `0005` and `0006` remove dependent triggers
+before altering columns and reinstall validation and synchronization triggers
+before backfilling. PostgreSQL uses native column alterations and PL/pgSQL
+triggers; SQLite verification alone is not evidence of PostgreSQL behavior.
+Both migrations support SQLite and PostgreSQL only.
+
+Do not reverse `0005` while any null `submission_id` values exist; its reverse
+operation refuses to invent replacement IDs. A code rollback should normally
+retain the expanded schema and compatibility triggers. The `0004` reverse
+guard also remains conservative for databases whose historical pre-`0004`
+schema required schedule values; do not bypass it or invent dates/times during
 rollback.
 
 Do not drop the compatibility `server_id` column or make

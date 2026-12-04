@@ -254,6 +254,7 @@ class DatabaseSettingsTests(unittest.TestCase):
             "DJANGO_DEBUG",
             "DJANGO_SECRET_KEY",
             "DJANGO_ALLOWED_HOSTS",
+            "DJANGO_TRUST_PROXY_SSL_HEADER",
             "CSRF_TRUSTED_ORIGINS",
             "EMAIL_BACKEND",
             "EMAIL_PORT",
@@ -302,7 +303,8 @@ class DatabaseSettingsTests(unittest.TestCase):
                     "'staticfiles_backend': settings.STORAGES['staticfiles']['BACKEND'], "
                     "'middleware': settings.MIDDLEWARE, "
                     "'csrf_trusted_origins': settings.CSRF_TRUSTED_ORIGINS, "
-                    "'secure_proxy_ssl_header': settings.SECURE_PROXY_SSL_HEADER}, "
+                    "'secure_proxy_ssl_header': getattr(settings, "
+                    "'SECURE_PROXY_SSL_HEADER', None)}, "
                     "default=str))"
                 ),
             ],
@@ -330,6 +332,31 @@ class DatabaseSettingsTests(unittest.TestCase):
             str(PROJECT_ROOT / "db.sqlite3"),
         )
 
+    def test_proxy_ssl_header_is_untrusted_by_default(self):
+        settings = self.get_settings(self.run_settings_import())
+
+        self.assertIsNone(settings["secure_proxy_ssl_header"])
+
+    def test_proxy_ssl_header_can_be_explicitly_trusted(self):
+        settings = self.get_settings(
+            self.run_settings_import(DJANGO_TRUST_PROXY_SSL_HEADER="True")
+        )
+
+        self.assertEqual(
+            settings["secure_proxy_ssl_header"],
+            ["HTTP_X_FORWARDED_PROTO", "https"],
+        )
+
+    def test_production_does_not_trust_proxy_header_without_opt_in(self):
+        settings = self.get_settings(
+            self.run_settings_import(
+                DJANGO_DEBUG="False",
+                EMAIL_BACKEND=SMTP_BACKEND,
+            )
+        )
+
+        self.assertIsNone(settings["secure_proxy_ssl_header"])
+
     def test_sqlite_development_keeps_django_static_storage(self):
         settings = self.get_settings(self.run_settings_import())
 
@@ -348,6 +375,7 @@ class DatabaseSettingsTests(unittest.TestCase):
             self.run_settings_import(
                 DJANGO_DEBUG="False",
                 EMAIL_BACKEND=SMTP_BACKEND,
+                DJANGO_TRUST_PROXY_SSL_HEADER="True",
             )
         )
 

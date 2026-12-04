@@ -126,7 +126,12 @@ CSRF_TRUSTED_ORIGINS = [
     for origin in os.getenv("CSRF_TRUSTED_ORIGINS", "").split(",")
     if origin.strip()
 ]
-SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+TRUST_PROXY_SSL_HEADER = (
+    os.getenv("DJANGO_TRUST_PROXY_SSL_HEADER", "False").lower()
+    in {"true", "1", "yes"}
+)
+if TRUST_PROXY_SSL_HEADER:
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
 INSTITUTIONAL_EMAIL_DOMAIN = os.getenv(
     "INSTITUTIONAL_EMAIL_DOMAIN",

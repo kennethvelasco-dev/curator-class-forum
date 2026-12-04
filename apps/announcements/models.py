@@ -58,6 +58,7 @@ class Announcement(models.Model):
     )
     submission_id = models.UUIDField(
         default=uuid.uuid4,
+        null=True,
         unique=True,
         editable=False,
     )
