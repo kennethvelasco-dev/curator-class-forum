@@ -3,7 +3,7 @@ services:
     name: curator-class-forum
     runtime: python
     buildCommand: pip install -r requirements.txt && python manage.py collectstatic --noinput
-    preDeployCommand: python manage.py migrate --noinput
+    preDeployCommand: test -r "$POSTGRES_SSLROOTCERT" && python manage.py migrate --noinput
     startCommand: gunicorn --bind 0.0.0.0:$PORT config.wsgi:application
     envVars:
       - key: PYTHON_VERSION
@@ -14,6 +14,8 @@ services:
         value: postgresql
       - key: DATABASE_URL
         sync: false
+      - key: POSTGRES_SSLROOTCERT
+        value: /etc/secrets/supabase-postgres-ca.pem
       - key: PRIVATE_COR_STORAGE_BACKEND
         value: supabase_s3
       - key: SUPABASE_COR_BUCKET

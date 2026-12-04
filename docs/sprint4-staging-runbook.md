@@ -35,12 +35,15 @@ blocked until credentials and host access are available.
   URL-encode special characters in the username/password. When set, it takes
   precedence over `DATABASE_ENGINE` and the `POSTGRES_DB`, `POSTGRES_USER`,
   `POSTGRES_PASSWORD`, `POSTGRES_HOST`, and `POSTGRES_PORT` connection values.
-  `POSTGRES_SSLMODE` and `POSTGRES_SSLROOTCERT` remain optional TLS overrides.
-  Remote connections default to `sslmode=verify-full`; production rejects
-  weaker modes.
+  `POSTGRES_SSLMODE` and `POSTGRES_SSLROOTCERT` override corresponding URL
+  query options. Remote connections default to `sslmode=verify-full`;
+  production rejects weaker modes. Parsed URL connections use a finite
+  `connect_timeout` of 10 seconds unless the URL specifies a positive integer.
 - For this persistent Django web service, prefer Supabase Session Pooler rather
   than assuming transaction pooling. Confirm the selected pooler endpoint is
   reachable from Render's network before deployment.
+- `POSTGRES_SSLROOTCERT=/etc/secrets/supabase-postgres-ca.pem` points to the
+  Supabase PostgreSQL CA Secret File provisioned in the Render Dashboard.
 - `DJANGO_SECRET_KEY`, `DJANGO_ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS`
 - `PRIVATE_COR_STORAGE_BACKEND=supabase_s3`
 - `SUPABASE_COR_BUCKET`: exact name of the private Supabase Storage bucket
@@ -51,13 +54,62 @@ blocked until credentials and host access are available.
 - `EMAIL_HOST`, `EMAIL_PORT=587`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`
 - `EMAIL_USE_TLS=True`, `DEFAULT_FROM_EMAIL`
 
-Store credentials only in the hosting provider's environment configuration. Do not commit them.
+Store credentials only in the hosting provider's environment configuration.
+Do not commit them.
 
 `requirements.txt` installs Gunicorn and WhiteNoise. Render binds Gunicorn to
 `0.0.0.0:$PORT` and serves `config.wsgi:application`; production settings enable
 WhiteNoise after Django's security middleware and collect compressed,
 manifest-hashed assets into `staticfiles/`. Local `DEBUG=True` keeps Django's
 regular static-file storage and does not add WhiteNoise middleware.
+
+## Supabase PostgreSQL CA Secret File
+
+If staging requires the Supabase CA certificate, obtain the CA certificate from
+the Supabase project connection settings and add it as a **Secret File** on the
+Render web service:
+
+1. In the Render Dashboard, open the service's **Environment** settings and add
+   a Secret File named `supabase-postgres-ca.pem`.
+2. Paste the CA certificate PEM contents into that Secret File. Do not add the
+   certificate to the repository or an environment-variable value.
+3. Configure `POSTGRES_SSLROOTCERT` as
+   `/etc/secrets/supabase-postgres-ca.pem`. `render.yaml` supplies this path.
+   The same setting is used by the web process and the pre-deploy migration.
+4. The pre-deploy command first checks that the CA file is readable, then runs
+   migrations. Render runs that command on a separate instance from the running
+   service, so this check confirms the Secret File is mounted in that instance;
+   if it is not readable, deployment fails before migration rather than
+   continuing without the configured CA.
+
+Keep PostgreSQL `sslmode=verify-full` enabled. Do not replace it with `require`
+or disable certificate verification to work around CA provisioning errors.
+
+## Announcement migration deployment compatibility
+
+`announcements.0002_remove_announcement_server_and_more` removes the
+`Announcement.server` column and makes `event_date` and `event_time` non-null.
+The preceding application release uses `Announcement.server` in its model and
+create workflow, and permits missing event dates/times. Therefore the old
+release is not compatible with the schema after this migration. Render's
+pre-deploy command runs before the new release starts while the previous
+service can still be active; an ordinary zero-downtime rollout must not run this
+migration while old workers are serving requests.
+
+For the first deployment that applies this migration, use a planned maintenance
+window: stop or drain all old application workers before the migration starts,
+confirm existing announcement rows satisfy the migration's server/channel and
+required-schedule checks, take a database backup, run the migration, and start
+only the new release after it succeeds. Confirm the Render deployment procedure
+actually prevents old workers from serving during the migration; the pre-deploy
+command by itself does not provide that guarantee. If the deployment cannot
+quiesce the old workers, defer the migration and deployment.
+
+A future zero-downtime schema change should use a separate expand/contract
+sequence: introduce compatible nullable/new fields and dual-compatible code,
+backfill and validate data, switch all workers to the new representation, then
+remove old fields and tighten constraints in a later migration. Do not rewrite
+the already-recorded `0002` migration to simulate that sequence.
 
 ## Staging smoke test
 
@@ -68,8 +120,9 @@ above, verify the deployed revision rather than a local build:
    load with a valid TLS certificate.
 2. Confirm `/admin/` and protected account routes redirect or reject as
    expected while `SECURE_SSL_REDIRECT=True`.
-3. Confirm the deploy logs show `python manage.py migrate --noinput` completing
-   with no migration errors.
+3. Confirm the deployment followed the maintenance-window procedure above and
+   the deploy logs show the CA readability check and migrations completing
+   without errors.
 4. Register a test account and confirm `DEFAULT_FROM_EMAIL`/SMTP delivers a
    verification email to the inbox and that the verification link succeeds.
 5. Create a server/join request while signed in, upload a masked test PDF, and

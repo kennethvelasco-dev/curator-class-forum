@@ -3,6 +3,7 @@
 import math
 import os
 from copy import deepcopy
+from ipaddress import ip_address
 from pathlib import Path
 
 import dj_database_url
@@ -15,6 +16,14 @@ from config.storage_settings import build_cor_storage_config
 
 BASE_DIR = Path(__file__).resolve().parent.parent
 load_dotenv(BASE_DIR / ".env")
+
+
+def _is_loopback_postgres_address(address):
+    try:
+        return ip_address(address).is_loopback
+    except ValueError:
+        return False
+
 
 DEBUG = os.getenv("DJANGO_DEBUG", "True").lower() in {"true", "1", "yes"}
 
@@ -51,6 +60,10 @@ if not DEBUG and EMAIL_BACKEND == "django.core.mail.backends.console.EmailBacken
         "when DJANGO_DEBUG=False."
     )
 EMAIL_HOST = os.getenv("EMAIL_HOST", "")
+if not DEBUG and not EMAIL_HOST.strip():
+    raise ImproperlyConfigured(
+        "Production requires EMAIL_HOST when DJANGO_DEBUG=False."
+    )
 EMAIL_PORT = int(os.getenv("EMAIL_PORT", "587"))
 EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "")
 EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "")
@@ -168,11 +181,31 @@ if DATABASE_URL:
     )
     DATABASE_ENGINE = "postgresql"
     postgres_host = url_database["HOST"].strip()
+    postgres_options = url_database.setdefault("OPTIONS", {})
+    query_database_name = postgres_options.pop("dbname", None)
+    if query_database_name:
+        url_database["NAME"] = query_database_name
+    if not postgres_host or not url_database["NAME"]:
+        raise ImproperlyConfigured(
+            "DATABASE_URL must include a PostgreSQL host and database name."
+        )
+
     is_local_postgres_host = postgres_host.lower() in {
         "localhost",
         "127.0.0.1",
         "::1",
     }
+    hostaddr = postgres_options.get("hostaddr")
+    if hostaddr is not None:
+        hostaddrs = [address.strip() for address in hostaddr.split(",")]
+        is_local_postgres_host = (
+            is_local_postgres_host
+            and bool(hostaddrs)
+            and all(
+                _is_loopback_postgres_address(address)
+                for address in hostaddrs
+            )
+        )
     postgres_test_database_name = os.getenv(
         "POSTGRES_TEST_DB",
         "curator_forum_test",
@@ -183,10 +216,22 @@ if DATABASE_URL:
             "DATABASE_URL."
         )
 
-    postgres_options = url_database.setdefault("OPTIONS", {})
+    raw_connect_timeout = postgres_options.get("connect_timeout", 10)
+    try:
+        connect_timeout = int(raw_connect_timeout)
+    except (TypeError, ValueError) as error:
+        raise ImproperlyConfigured(
+            "DATABASE_URL connect_timeout must be a positive integer."
+        ) from error
+    if connect_timeout < 1:
+        raise ImproperlyConfigured(
+            "DATABASE_URL connect_timeout must be a positive integer."
+        )
+    postgres_options["connect_timeout"] = connect_timeout
+
     postgres_sslmode = (
-        postgres_options.get("sslmode")
-        or os.getenv("POSTGRES_SSLMODE", "").strip().lower()
+        os.getenv("POSTGRES_SSLMODE", "").strip().lower()
+        or str(postgres_options.get("sslmode", "")).strip().lower()
     )
     if not postgres_sslmode and not is_local_postgres_host:
         postgres_sslmode = "verify-full"
@@ -203,7 +248,7 @@ if DATABASE_URL:
         postgres_options["sslmode"] = postgres_sslmode
     postgres_sslrootcert = os.getenv("POSTGRES_SSLROOTCERT", "").strip()
     if postgres_sslrootcert:
-        postgres_options.setdefault("sslrootcert", postgres_sslrootcert)
+        postgres_options["sslrootcert"] = postgres_sslrootcert
 
     url_database["TEST"] = {"NAME": postgres_test_database_name}
     DATABASES = {"default": url_database}

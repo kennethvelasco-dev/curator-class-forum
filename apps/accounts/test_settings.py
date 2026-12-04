@@ -18,6 +18,7 @@ class EmailBackendSettingsTests(unittest.TestCase):
         *,
         debug,
         email_backend=None,
+        email_host="smtp.example.test",
         private_cor_storage_root="",
     ):
         environment = os.environ.copy()
@@ -26,6 +27,9 @@ class EmailBackendSettingsTests(unittest.TestCase):
         environment["DJANGO_ALLOWED_HOSTS"] = "localhost"
         environment["DJANGO_SETTINGS_MODULE"] = "config.settings"
         environment["PRIVATE_COR_STORAGE_ROOT"] = private_cor_storage_root
+        environment.pop("EMAIL_HOST", None)
+        if email_host is not None:
+            environment["EMAIL_HOST"] = email_host
         if email_backend is None:
             environment.pop("EMAIL_BACKEND", None)
         else:
@@ -71,6 +75,20 @@ class EmailBackendSettingsTests(unittest.TestCase):
                 self.assertIn("ImproperlyConfigured", result.stderr)
                 self.assertIn("PRIVATE_COR_STORAGE_ROOT", result.stderr)
                 self.assertIn("explicitly configured", result.stderr)
+
+    def test_production_requires_nonblank_email_host(self):
+        for email_host in (None, "", "   "):
+            with self.subTest(email_host=email_host):
+                result = self.run_settings_import(
+                    debug="False",
+                    email_backend=SMTP_BACKEND,
+                    email_host=email_host,
+                    private_cor_storage_root="configured",
+                )
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("ImproperlyConfigured", result.stderr)
+                self.assertIn("requires EMAIL_HOST", result.stderr)
 
     def test_production_rejects_default_and_explicit_console_backend(self):
         for backend in (None, CONSOLE_BACKEND):
@@ -150,6 +168,7 @@ class DatabaseSettingsTests(unittest.TestCase):
             "POSTGRES_TEST_DB",
             "POSTGRES_SSLMODE",
             "POSTGRES_SSLROOTCERT",
+            "EMAIL_HOST",
             "DJANGO_DEBUG",
             "DJANGO_SECRET_KEY",
             "DJANGO_ALLOWED_HOSTS",
@@ -164,6 +183,7 @@ class DatabaseSettingsTests(unittest.TestCase):
                 "DJANGO_DEBUG": "True",
                 "DJANGO_SECRET_KEY": "settings-test-key",
                 "DJANGO_ALLOWED_HOSTS": "localhost",
+                "EMAIL_HOST": "smtp.example.test",
                 "PRIVATE_COR_STORAGE_ROOT": str(PROJECT_ROOT / "test-private-cor"),
             }
         )
@@ -312,6 +332,35 @@ class DatabaseSettingsTests(unittest.TestCase):
             settings["database"]["DISABLE_SERVER_SIDE_CURSORS"]
         )
 
+    def test_query_database_name_does_not_replace_django_test_database(self):
+        settings = self.get_settings(
+            self.run_settings_import(
+                DATABASE_URL=(
+                    "postgresql://curator:secret@db.example.test/path_name"
+                    "?dbname=query_name"
+                ),
+                POSTGRES_TEST_DB="curator_forum_test",
+            )
+        )
+
+        self.assertEqual(settings["database"]["NAME"], "query_name")
+        self.assertNotIn("dbname", settings["database"]["OPTIONS"])
+        self.assertEqual(
+            settings["database"]["TEST"]["NAME"],
+            "curator_forum_test",
+        )
+
+    def test_query_database_name_is_used_for_test_database_collision_check(self):
+        result = self.run_settings_import(
+            DATABASE_URL=(
+                "postgresql://curator:secret@db.example.test/path_name"
+                "?dbname=curator_forum_test"
+            )
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("must differ from the database", result.stderr)
+
     def test_database_url_defaults_remote_connections_to_full_tls(self):
         settings = self.get_settings(
             self.run_settings_import(
@@ -338,6 +387,52 @@ class DatabaseSettingsTests(unittest.TestCase):
             settings["database"].get("OPTIONS", {}),
         )
 
+    def test_loopback_hostname_with_remote_hostaddr_requires_tls(self):
+        settings = self.get_settings(
+            self.run_settings_import(
+                DATABASE_URL=(
+                    "postgresql://curator:secret@localhost/curator"
+                    "?hostaddr=198.51.100.10"
+                ),
+                DJANGO_DEBUG="False",
+                EMAIL_BACKEND=SMTP_BACKEND,
+            )
+        )
+
+        self.assertEqual(
+            settings["database"]["OPTIONS"]["sslmode"],
+            "verify-full",
+        )
+
+    def test_remote_url_uses_finite_default_connection_timeout(self):
+        settings = self.get_settings(
+            self.run_settings_import(
+                DATABASE_URL=(
+                    "postgresql://curator:secret@db.example.test/curator"
+                )
+            )
+        )
+
+        self.assertEqual(
+            settings["database"]["OPTIONS"]["connect_timeout"],
+            10,
+        )
+
+    def test_database_url_preserves_explicit_connection_timeout(self):
+        settings = self.get_settings(
+            self.run_settings_import(
+                DATABASE_URL=(
+                    "postgresql://curator:secret@db.example.test/curator"
+                    "?connect_timeout=4"
+                )
+            )
+        )
+
+        self.assertEqual(
+            settings["database"]["OPTIONS"]["connect_timeout"],
+            4,
+        )
+
     def test_database_url_rejects_non_postgresql_schemes(self):
         result = self.run_settings_import(
             DATABASE_URL="mysql://user:password@db.example.test/curator"
@@ -360,6 +455,40 @@ class DatabaseSettingsTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("ImproperlyConfigured", result.stderr)
         self.assertIn("sslmode=verify-full", result.stderr)
+
+    def test_postgres_sslmode_environment_overrides_database_url(self):
+        settings = self.get_settings(
+            self.run_settings_import(
+                DATABASE_URL=(
+                    "postgresql://curator:secret@db.example.test/curator"
+                    "?sslmode=require"
+                ),
+                POSTGRES_SSLMODE="verify-full",
+                DJANGO_DEBUG="False",
+                EMAIL_BACKEND=SMTP_BACKEND,
+            )
+        )
+
+        self.assertEqual(
+            settings["database"]["OPTIONS"]["sslmode"],
+            "verify-full",
+        )
+
+    def test_postgres_sslrootcert_environment_overrides_database_url(self):
+        settings = self.get_settings(
+            self.run_settings_import(
+                DATABASE_URL=(
+                    "postgresql://curator:secret@db.example.test/curator"
+                    "?sslmode=verify-full&sslrootcert=%2Furl%2Fca.pem"
+                ),
+                POSTGRES_SSLROOTCERT="/environment/ca.pem",
+            )
+        )
+
+        self.assertEqual(
+            settings["database"]["OPTIONS"]["sslrootcert"],
+            "/environment/ca.pem",
+        )
 
     def test_invalid_database_engine_is_rejected(self):
         result = self.run_settings_import(DATABASE_ENGINE="mysql")
@@ -477,3 +606,32 @@ class DatabaseSettingsTests(unittest.TestCase):
             settings["database"]["OPTIONS"]["sslmode"],
             "verify-full",
         )
+
+    def test_loopback_hostname_with_loopback_hostaddr_keeps_local_tls_exemption(self):
+        settings = self.get_settings(
+            self.run_settings_import(
+                DATABASE_URL=(
+                    "postgresql://curator:secret@localhost/curator"
+                    "?hostaddr=127.0.0.1"
+                )
+            )
+        )
+
+        self.assertNotEqual(
+            settings["database"]["OPTIONS"].get("sslmode"),
+            "verify-full",
+        )
+
+    def test_invalid_database_url_connection_timeouts_are_rejected(self):
+        for timeout in ("0", "-1", "abc"):
+            with self.subTest(timeout=timeout):
+                result = self.run_settings_import(
+                    DATABASE_URL=(
+                        "postgresql://curator:secret@db.example.test/curator"
+                        f"?connect_timeout={timeout}"
+                    )
+                )
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("ImproperlyConfigured", result.stderr)
+                self.assertIn("connect_timeout", result.stderr)
