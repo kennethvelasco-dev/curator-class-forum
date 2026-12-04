@@ -16,24 +16,6 @@ def populate_submission_ids(apps, schema_editor):
         announcement.save(update_fields=["submission_id"])
 
 
-def ensure_schedule_values_exist(apps, schema_editor):
-    Announcement = apps.get_model("announcements", "Announcement")
-
-    has_missing_dates = Announcement.objects.filter(
-        event_date__isnull=True
-    ).exists()
-    has_missing_times = Announcement.objects.filter(
-        event_time__isnull=True
-    ).exists()
-
-    if has_missing_dates or has_missing_times:
-        raise RuntimeError(
-            "Cannot make announcement dates and times required: "
-            "existing announcements have missing schedule values. "
-            "Populate those values before applying this migration."
-        )
-
-
 def ensure_subject_channels_are_valid(apps, schema_editor):
     Announcement = apps.get_model("announcements", "Announcement")
 
@@ -218,8 +200,8 @@ def ensure_announcement_servers_match_subject_channels(apps, schema_editor):
 
     if has_mismatched_servers:
         raise RuntimeError(
-            "Cannot remove Announcement.server: an announcement references "
-            "a subject channel belonging to a different server."
+            "Announcement.server values must match their subject channels "
+            "before the compatibility migration."
         )
 
 class Migration(migrations.Migration):
@@ -235,9 +217,26 @@ class Migration(migrations.Migration):
             ensure_announcement_servers_match_subject_channels,
             migrations.RunPython.noop,
         ),
-        migrations.RemoveField(
-            model_name="announcement",
-            name="server",
+        migrations.SeparateDatabaseAndState(
+            database_operations=[
+                migrations.AlterField(
+                    model_name="announcement",
+                    name="server",
+                    field=models.ForeignKey(
+                        blank=True,
+                        null=True,
+                        on_delete=models.deletion.CASCADE,
+                        related_name="announcements",
+                        to="servers.server",
+                    ),
+                ),
+            ],
+            state_operations=[
+                migrations.RemoveField(
+                    model_name="announcement",
+                    name="server",
+                ),
+            ],
         ),
         migrations.AddField(
             model_name="announcement",
@@ -251,28 +250,30 @@ class Migration(migrations.Migration):
             populate_submission_ids,
             migrations.RunPython.noop,
         ),
-        migrations.RunPython(
-            ensure_schedule_values_exist,
-            migrations.RunPython.noop,
-        ),
-        migrations.AlterField(
-            model_name="announcement",
-            name="submission_id",
-            field=models.UUIDField(
-                default=uuid.uuid4,
-                editable=False,
-                unique=True,
-            ),
-        ),
-        migrations.AlterField(
-            model_name="announcement",
-            name="event_date",
-            field=models.DateField(),
-        ),
-        migrations.AlterField(
-            model_name="announcement",
-            name="event_time",
-            field=models.TimeField(),
+        migrations.SeparateDatabaseAndState(
+            database_operations=[
+                migrations.AlterField(
+                    model_name="announcement",
+                    name="submission_id",
+                    field=models.UUIDField(
+                        default=uuid.uuid4,
+                        editable=False,
+                        null=True,
+                        unique=True,
+                    ),
+                ),
+            ],
+            state_operations=[
+                migrations.AlterField(
+                    model_name="announcement",
+                    name="submission_id",
+                    field=models.UUIDField(
+                        default=uuid.uuid4,
+                        editable=False,
+                        unique=True,
+                    ),
+                ),
+            ],
         ),
         migrations.AddConstraint(
             model_name="announcement",

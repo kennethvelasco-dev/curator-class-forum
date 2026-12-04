@@ -22,6 +22,38 @@ class EmailBackendSettingsTests(unittest.TestCase):
         private_cor_storage_root="",
     ):
         environment = os.environ.copy()
+        environment["PYTHON_DOTENV_DISABLED"] = "1"
+        for key in (
+            "DATABASE_URL",
+            "DATABASE_ENGINE",
+            "POSTGRES_DB",
+            "POSTGRES_USER",
+            "POSTGRES_PASSWORD",
+            "POSTGRES_HOST",
+            "POSTGRES_PORT",
+            "POSTGRES_TEST_DB",
+            "POSTGRES_SSLMODE",
+            "POSTGRES_SSLROOTCERT",
+            "POSTGRES_CONNECT_TIMEOUT",
+            "PRIVATE_COR_STORAGE_BACKEND",
+            "PRIVATE_COR_ALLOW_LEGACY_BARE_FS_REFS",
+            "SUPABASE_COR_BUCKET",
+            "SUPABASE_S3_ENDPOINT",
+            "SUPABASE_S3_REGION",
+            "SUPABASE_S3_ACCESS_KEY_ID",
+            "SUPABASE_S3_SECRET_ACCESS_KEY",
+            "SUPABASE_S3_CONNECT_TIMEOUT",
+            "SUPABASE_S3_READ_TIMEOUT",
+            "SUPABASE_S3_MAX_ATTEMPTS",
+            "SUPABASE_S3_DOWNLOAD_ATTEMPTS",
+            "EMAIL_PORT",
+            "EMAIL_HOST_USER",
+            "EMAIL_HOST_PASSWORD",
+            "EMAIL_USE_TLS",
+            "EMAIL_TIMEOUT",
+            "DEFAULT_FROM_EMAIL",
+        ):
+            environment.pop(key, None)
         environment["DJANGO_DEBUG"] = debug
         environment["DJANGO_SECRET_KEY"] = "settings-test-key"
         environment["DJANGO_ALLOWED_HOSTS"] = "localhost"
@@ -90,6 +122,19 @@ class EmailBackendSettingsTests(unittest.TestCase):
                 self.assertIn("ImproperlyConfigured", result.stderr)
                 self.assertIn("requires EMAIL_HOST", result.stderr)
 
+    def test_production_non_smtp_backend_does_not_require_email_host(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            result = self.run_settings_import(
+                debug="False",
+                email_backend="django.core.mail.backends.locmem.EmailBackend",
+                email_host=None,
+                private_cor_storage_root=str(
+                    Path(temporary_directory) / "private-cor"
+                ),
+            )
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_production_rejects_default_and_explicit_console_backend(self):
         for backend in (None, CONSOLE_BACKEND):
             with self.subTest(backend=backend):
@@ -110,9 +155,40 @@ class EmailBackendSettingsTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary_directory:
             storage_root = Path(temporary_directory) / "private-cor"
             environment = os.environ.copy()
+            environment["PYTHON_DOTENV_DISABLED"] = "1"
+            for key in (
+                "DATABASE_URL",
+                "DATABASE_ENGINE",
+                "POSTGRES_DB",
+                "POSTGRES_USER",
+                "POSTGRES_PASSWORD",
+                "POSTGRES_HOST",
+                "POSTGRES_PORT",
+                "POSTGRES_TEST_DB",
+                "POSTGRES_SSLMODE",
+                "POSTGRES_SSLROOTCERT",
+                "POSTGRES_CONNECT_TIMEOUT",
+                "PRIVATE_COR_STORAGE_BACKEND",
+                "PRIVATE_COR_ALLOW_LEGACY_BARE_FS_REFS",
+                "SUPABASE_COR_BUCKET",
+                "SUPABASE_S3_ENDPOINT",
+                "SUPABASE_S3_REGION",
+                "SUPABASE_S3_ACCESS_KEY_ID",
+                "SUPABASE_S3_SECRET_ACCESS_KEY",
+                "SUPABASE_S3_CONNECT_TIMEOUT",
+                "SUPABASE_S3_READ_TIMEOUT",
+                "SUPABASE_S3_MAX_ATTEMPTS",
+                "SUPABASE_S3_DOWNLOAD_ATTEMPTS",
+                "EMAIL_PORT",
+                "EMAIL_USE_TLS",
+                "EMAIL_TIMEOUT",
+                "DEFAULT_FROM_EMAIL",
+            ):
+                environment.pop(key, None)
             environment.update(
                 {
                     "DJANGO_DEBUG": "False",
+                    "PYTHON_DOTENV_DISABLED": "1",
                     "DJANGO_SECRET_KEY": "settings-test-key",
                     "DJANGO_ALLOWED_HOSTS": "localhost",
                     "DJANGO_SETTINGS_MODULE": "config.settings",
@@ -157,6 +233,7 @@ class EmailBackendSettingsTests(unittest.TestCase):
 class DatabaseSettingsTests(unittest.TestCase):
     def run_settings_import(self, **overrides):
         environment = os.environ.copy()
+        environment["PYTHON_DOTENV_DISABLED"] = "1"
         for key in (
             "DATABASE_URL",
             "DATABASE_ENGINE",
@@ -168,13 +245,35 @@ class DatabaseSettingsTests(unittest.TestCase):
             "POSTGRES_TEST_DB",
             "POSTGRES_SSLMODE",
             "POSTGRES_SSLROOTCERT",
+            "POSTGRES_CONNECT_TIMEOUT",
+            "PGHOST",
+            "PGHOSTADDR",
+            "PGSERVICE",
+            "PGSERVICEFILE",
             "EMAIL_HOST",
             "DJANGO_DEBUG",
             "DJANGO_SECRET_KEY",
             "DJANGO_ALLOWED_HOSTS",
             "CSRF_TRUSTED_ORIGINS",
             "EMAIL_BACKEND",
+            "EMAIL_PORT",
+            "EMAIL_HOST_USER",
+            "EMAIL_HOST_PASSWORD",
+            "EMAIL_USE_TLS",
+            "EMAIL_TIMEOUT",
+            "DEFAULT_FROM_EMAIL",
             "PRIVATE_COR_STORAGE_ROOT",
+            "PRIVATE_COR_STORAGE_BACKEND",
+            "PRIVATE_COR_ALLOW_LEGACY_BARE_FS_REFS",
+            "SUPABASE_COR_BUCKET",
+            "SUPABASE_S3_ENDPOINT",
+            "SUPABASE_S3_REGION",
+            "SUPABASE_S3_ACCESS_KEY_ID",
+            "SUPABASE_S3_SECRET_ACCESS_KEY",
+            "SUPABASE_S3_CONNECT_TIMEOUT",
+            "SUPABASE_S3_READ_TIMEOUT",
+            "SUPABASE_S3_MAX_ATTEMPTS",
+            "SUPABASE_S3_DOWNLOAD_ATTEMPTS",
         ):
             environment.pop(key, None)
 
@@ -195,8 +294,6 @@ class DatabaseSettingsTests(unittest.TestCase):
                 "-c",
                 (
                     "import json; "
-                    "import dotenv; "
-                    "dotenv.load_dotenv = lambda *args, **kwargs: None; "
                     "import config.settings as settings; "
                     "print(json.dumps("
                     "{'engine': settings.DATABASE_ENGINE, "
@@ -304,6 +401,54 @@ class DatabaseSettingsTests(unittest.TestCase):
             settings["database"]["ENGINE"],
             "django.db.backends.postgresql",
         )
+        self.assertEqual(
+            settings["database"]["OPTIONS"]["connect_timeout"],
+            10,
+        )
+
+    def test_individual_postgresql_connection_timeout_can_be_configured(self):
+        settings = self.get_settings(
+            self.run_settings_import(
+                DATABASE_ENGINE="postgresql",
+                POSTGRES_CONNECT_TIMEOUT="25",
+            )
+        )
+
+        self.assertEqual(
+            settings["database"]["OPTIONS"]["connect_timeout"],
+            25,
+        )
+
+    def test_postgresql_connection_timeout_accepts_inclusive_bounds(self):
+        for timeout in ("1", "60"):
+            with self.subTest(timeout=timeout):
+                settings = self.get_settings(
+                    self.run_settings_import(
+                        DATABASE_ENGINE="postgresql",
+                        POSTGRES_CONNECT_TIMEOUT=timeout,
+                    )
+                )
+
+                self.assertEqual(
+                    settings["database"]["OPTIONS"]["connect_timeout"],
+                    int(timeout),
+                )
+
+    def test_postgres_connect_timeout_environment_overrides_database_url(self):
+        settings = self.get_settings(
+            self.run_settings_import(
+                DATABASE_URL=(
+                    "postgresql://curator:secret@db.example.test/curator"
+                    "?connect_timeout=4"
+                ),
+                POSTGRES_CONNECT_TIMEOUT="25",
+            )
+        )
+
+        self.assertEqual(
+            settings["database"]["OPTIONS"]["connect_timeout"],
+            25,
+        )
 
     def test_database_url_takes_precedence_and_decodes_credentials(self):
         settings = self.get_settings(
@@ -403,6 +548,54 @@ class DatabaseSettingsTests(unittest.TestCase):
             settings["database"]["OPTIONS"]["sslmode"],
             "verify-full",
         )
+
+    def test_loopback_hostname_with_remote_host_option_requires_tls(self):
+        settings = self.get_settings(
+            self.run_settings_import(
+                DATABASE_URL=(
+                    "postgresql://curator:secret@localhost/curator"
+                    "?host=db.example.test"
+                ),
+                DJANGO_DEBUG="False",
+                EMAIL_BACKEND=SMTP_BACKEND,
+            )
+        )
+
+        self.assertEqual(
+            settings["database"]["OPTIONS"]["sslmode"],
+            "verify-full",
+        )
+
+    def test_loopback_hostname_with_loopback_hostaddr_keeps_local_tls_default(self):
+        settings = self.get_settings(
+            self.run_settings_import(
+                DATABASE_URL=(
+                    "postgresql://curator:secret@localhost/curator"
+                    "?hostaddr=127.0.0.1"
+                ),
+                DJANGO_DEBUG="False",
+                EMAIL_BACKEND=SMTP_BACKEND,
+            )
+        )
+
+        self.assertNotIn(
+            "sslmode",
+            settings["database"].get("OPTIONS", {}),
+        )
+
+    def test_remote_hostaddr_cannot_override_explicit_weak_tls(self):
+        result = self.run_settings_import(
+            DATABASE_URL=(
+                "postgresql://curator:secret@localhost/curator"
+                "?hostaddr=198.51.100.10&sslmode=verify-full"
+            ),
+            POSTGRES_SSLMODE="require",
+            DJANGO_DEBUG="False",
+            EMAIL_BACKEND=SMTP_BACKEND,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("sslmode=verify-full", result.stderr)
 
     def test_remote_url_uses_finite_default_connection_timeout(self):
         settings = self.get_settings(
@@ -623,7 +816,7 @@ class DatabaseSettingsTests(unittest.TestCase):
         )
 
     def test_invalid_database_url_connection_timeouts_are_rejected(self):
-        for timeout in ("0", "-1", "abc"):
+        for timeout in ("0", "-1", "abc", "61", "600"):
             with self.subTest(timeout=timeout):
                 result = self.run_settings_import(
                     DATABASE_URL=(
@@ -635,3 +828,15 @@ class DatabaseSettingsTests(unittest.TestCase):
                 self.assertNotEqual(result.returncode, 0)
                 self.assertIn("ImproperlyConfigured", result.stderr)
                 self.assertIn("connect_timeout", result.stderr)
+
+    def test_postgresql_settings_reject_invalid_connection_timeouts(self):
+        for timeout in ("not-a-number", "0", "61"):
+            with self.subTest(timeout=timeout):
+                result = self.run_settings_import(
+                    DATABASE_ENGINE="postgresql",
+                    POSTGRES_CONNECT_TIMEOUT=timeout,
+                )
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("ImproperlyConfigured", result.stderr)
+                self.assertIn("POSTGRES_CONNECT_TIMEOUT", result.stderr)

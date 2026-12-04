@@ -30,6 +30,8 @@ blocked until credentials and host access are available.
 
 ## Render environment variables
 
+- `PYTHON_VERSION=3.14.10` selects the maintained Render-supported runtime
+  pinned by `render.yaml`.
 - `DATABASE_URL`: PostgreSQL URL, for example
   `postgresql://USER:PASSWORD@HOST:5432/DATABASE?sslmode=verify-full`.
   URL-encode special characters in the username/password. When set, it takes
@@ -38,12 +40,17 @@ blocked until credentials and host access are available.
   `POSTGRES_SSLMODE` and `POSTGRES_SSLROOTCERT` override corresponding URL
   query options. Remote connections default to `sslmode=verify-full`;
   production rejects weaker modes. Parsed URL connections use a finite
-  `connect_timeout` of 10 seconds unless the URL specifies a positive integer.
+  `connect_timeout` of 10 seconds by default. `POSTGRES_CONNECT_TIMEOUT`
+  overrides the URL query value and applies to either URL or individual
+  PostgreSQL settings; it must be an integer from 1 to 60 seconds. A URL's
+  `connect_timeout` query value is also accepted within that range.
 - For this persistent Django web service, prefer Supabase Session Pooler rather
   than assuming transaction pooling. Confirm the selected pooler endpoint is
   reachable from Render's network before deployment.
 - `POSTGRES_SSLROOTCERT=/etc/secrets/supabase-postgres-ca.pem` points to the
   Supabase PostgreSQL CA Secret File provisioned in the Render Dashboard.
+- `POSTGRES_SSLMODE=verify-full` explicitly enforces full PostgreSQL
+  certificate and hostname verification.
 - `DJANGO_SECRET_KEY`, `DJANGO_ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS`
 - `PRIVATE_COR_STORAGE_BACKEND=supabase_s3`
 - `SUPABASE_COR_BUCKET`: exact name of the private Supabase Storage bucket
@@ -58,10 +65,12 @@ Store credentials only in the hosting provider's environment configuration.
 Do not commit them.
 
 `requirements.txt` installs Gunicorn and WhiteNoise. Render binds Gunicorn to
-`0.0.0.0:$PORT` and serves `config.wsgi:application`; production settings enable
-WhiteNoise after Django's security middleware and collect compressed,
-manifest-hashed assets into `staticfiles/`. Local `DEBUG=True` keeps Django's
-regular static-file storage and does not add WhiteNoise middleware.
+`0.0.0.0:$PORT`, serves `config.wsgi:application`, and sets its worker timeout
+to 150 seconds; this is not a guaranteed end-to-end request deadline.
+Production settings enable WhiteNoise after Django's security
+middleware and collect compressed, manifest-hashed assets into `staticfiles/`.
+Local `DEBUG=True` keeps Django's regular static-file storage and does not add
+WhiteNoise middleware.
 
 ## Supabase PostgreSQL CA Secret File
 
@@ -75,41 +84,64 @@ Render web service:
    certificate to the repository or an environment-variable value.
 3. Configure `POSTGRES_SSLROOTCERT` as
    `/etc/secrets/supabase-postgres-ca.pem`. `render.yaml` supplies this path.
-   The same setting is used by the web process and the pre-deploy migration.
-4. The pre-deploy command first checks that the CA file is readable, then runs
-   migrations. Render runs that command on a separate instance from the running
-   service, so this check confirms the Secret File is mounted in that instance;
-   if it is not readable, deployment fails before migration rather than
-   continuing without the configured CA.
+   The same environment variable and mounted Secret File are required by both
+   the web service and Render's pre-deploy command.
+4. The pre-deploy command fails unless the configured path is non-empty,
+   readable, and contains a PEM certificate marker; it then runs migrations.
+   Render runs pre-deploy separately from the web process, so verify the Secret
+   File is mounted and readable in that pre-deploy environment too. The
+   migration's PostgreSQL connection then verifies the certificate and
+   hostname with `sslmode=verify-full`.
 
 Keep PostgreSQL `sslmode=verify-full` enabled. Do not replace it with `require`
 or disable certificate verification to work around CA provisioning errors.
 
 ## Announcement migration deployment compatibility
 
-`announcements.0002_remove_announcement_server_and_more` removes the
-`Announcement.server` column and makes `event_date` and `event_time` non-null.
-The preceding application release uses `Announcement.server` in its model and
-create workflow, and permits missing event dates/times. Therefore the old
-release is not compatible with the schema after this migration. Render's
-pre-deploy command runs before the new release starts while the previous
-service can still be active; an ordinary zero-downtime rollout must not run this
-migration while old workers are serving requests.
+The announcement migration sequence now uses an expand-compatible database
+shape. `announcements.0002_remove_announcement_server_and_more` removes the
+legacy `server` field from Django's migration state but keeps its nullable
+physical database column. It no longer makes schedule fields non-null or rejects
+existing unscheduled rows. The database keeps `submission_id` nullable for old
+writers that do not send it. Migration `0005_announcement_worker_compatibility`
+adds or synchronizes the physical legacy `server_id` column and installs a
+trigger so writes from both current code and older server-aware code keep it in
+sync with `subject_channel`. The current model still generates a UUID for
+`submission_id`; the database-only nullable setting is for older writers that
+do not know about that field.
 
-For the first deployment that applies this migration, use a planned maintenance
-window: stop or drain all old application workers before the migration starts,
-confirm existing announcement rows satisfy the migration's server/channel and
-required-schedule checks, take a database backup, run the migration, and start
-only the new release after it succeeds. Confirm the Render deployment procedure
-actually prevents old workers from serving during the migration; the pre-deploy
-command by itself does not provide that guarantee. If the deployment cannot
-quiesce the old workers, defer the migration and deployment.
+The new path therefore preserves valid General and Learning Material
+announcements with no schedule, and lets old and new application versions use
+the database schema during a normal rollout. The `0005` migration is atomic on
+the supported PostgreSQL and SQLite backends. On SQLite, changing
+`submission_id` nullability can rebuild the announcement table and remove
+triggers attached to it. The migration reinstalls the subject-channel
+validation and legacy `server_id` synchronization triggers after that rebuild.
+PostgreSQL alters the column without SQLite's table-rebuild behavior, so SQLite
+trigger preservation does not by itself establish PostgreSQL migration
+compatibility. The migration also repairs databases where
+the earlier version of migration `0002` had already removed the physical
+`server_id` column and made `submission_id` non-null. The old `0004` reverse
+guard remains conservative for databases whose historical pre-`0004` schema
+required schedule values; do not bypass it or invent dates/times during
+rollback.
 
-A future zero-downtime schema change should use a separate expand/contract
-sequence: introduce compatible nullable/new fields and dual-compatible code,
-backfill and validate data, switch all workers to the new representation, then
-remove old fields and tighten constraints in a later migration. Do not rewrite
-the already-recorded `0002` migration to simulate that sequence.
+Do not drop the compatibility `server_id` column or make
+`submission_id` database-non-null as part of this deployment. A future contract
+migration would require a separately approved rollout after all older workers
+and rollback releases are retired; it should backfill and validate data before
+tightening constraints or removing the shadow column.
+
+Render's pre-deploy command does not stop or drain old application workers.
+Before rollout, compare the deployed release with the database migration state
+and confirm the actual old worker version is compatible with the expanded
+schema. If repairing a database whose old workers are already failing because
+the previous migration removed `server_id`, use the hosting provider's
+documented procedure to stop/drain those workers before deploying the repair;
+the presence of migration notes or a successful pre-deploy command is not
+proof that workers stopped. Take a database backup, apply the migration, then
+verify that both the current release and the intended rollback release can
+read/write announcements before restoring traffic.
 
 ## Staging smoke test
 
@@ -120,8 +152,9 @@ above, verify the deployed revision rather than a local build:
    load with a valid TLS certificate.
 2. Confirm `/admin/` and protected account routes redirect or reject as
    expected while `SECURE_SSL_REDIRECT=True`.
-3. Confirm the deployment followed the maintenance-window procedure above and
-   the deploy logs show the CA readability check and migrations completing
+3. Confirm the deployed worker version was verified compatible with the
+   expanded announcement schema (or was stopped/drained for a legacy-schema
+   repair), and that deploy logs show the CA check and migrations completing
    without errors.
 4. Register a test account and confirm `DEFAULT_FROM_EMAIL`/SMTP delivers a
    verification email to the inbox and that the verification link succeeds.
@@ -134,8 +167,12 @@ above, verify the deployed revision rather than a local build:
 8. Confirm the notification bell/badge, summary endpoint, inbox, open action,
    mark-read action, and unread count work for one account and do not expose
    another account's notification.
-9. Record the staging URL, deployed commit SHA, migration timestamp, test
-   account outcome, and SMTP/CoR/storage verification owner.
+9. Verify the actual Render upstream HTTP request timeout exceeds the observed
+   slow CoR upload-failure-and-cleanup path; Gunicorn's 150-second worker
+   timeout is not an end-to-end deadline. See the CoR storage operations
+   runbook for the planning assumptions and remaining risk.
+10. Record the staging URL, deployed commit SHA, migration timestamp, test
+    account outcome, and SMTP/CoR/storage verification owner.
 
 Do not mark Issue #44 complete until all owner-dependent external checks have
 been executed and recorded against a real staging host.

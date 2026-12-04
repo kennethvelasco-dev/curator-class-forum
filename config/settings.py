@@ -15,6 +15,7 @@ from config.storage_settings import build_cor_storage_config
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+_POSTGRES_ROUTING_OPTIONS = frozenset({"service", "servicefile", "conninfo"})
 load_dotenv(BASE_DIR / ".env")
 
 
@@ -23,6 +24,88 @@ def _is_loopback_postgres_address(address):
         return ip_address(address).is_loopback
     except ValueError:
         return False
+
+
+def _is_loopback_postgres_host(host):
+    if not isinstance(host, str):
+        return False
+    hosts = host.split(",")
+    return bool(hosts) and all(
+        candidate.strip().lower() in {"localhost", "127.0.0.1", "::1"}
+        for candidate in hosts
+    )
+
+
+def _is_local_postgres_target(host, options):
+    if not _is_loopback_postgres_host(host):
+        return False
+
+    normalized_options = {
+        str(key).lower(): value for key, value in options.items()
+    }
+    options_host = normalized_options.get("host")
+    if options_host is not None and not _is_loopback_postgres_host(
+        options_host
+    ):
+        return False
+
+    hostaddr = normalized_options.get("hostaddr")
+    if hostaddr is not None:
+        hostaddrs = (
+            hostaddr.split(",")
+            if isinstance(hostaddr, str)
+            else hostaddr
+            if isinstance(hostaddr, (list, tuple))
+            else ()
+        )
+        if not hostaddrs or not all(
+            _is_loopback_postgres_address(str(address).strip())
+            for address in hostaddrs
+        ):
+            return False
+
+    if any(key in normalized_options for key in _POSTGRES_ROUTING_OPTIONS):
+        return False
+
+    if any(os.getenv(name) for name in ("PGSERVICE", "PGSERVICEFILE")):
+        return False
+
+    for name in ("PGHOST", "PGHOSTADDR"):
+        environment_target = os.getenv(name)
+        if environment_target:
+            is_local = (
+                _is_loopback_postgres_host(environment_target)
+                if name == "PGHOST"
+                else all(
+                    _is_loopback_postgres_address(address.strip())
+                    for address in environment_target.split(",")
+                )
+            )
+            if not is_local:
+                return False
+
+    return True
+
+
+POSTGRES_CONNECT_TIMEOUT_DEFAULT = 10
+POSTGRES_CONNECT_TIMEOUT_MAX = 60
+
+
+def _parse_postgres_connect_timeout(value, setting_name):
+    try:
+        timeout = int(value)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise ImproperlyConfigured(
+            f"{setting_name} must be an integer from 1 to "
+            f"{POSTGRES_CONNECT_TIMEOUT_MAX} seconds."
+        ) from error
+
+    if not 1 <= timeout <= POSTGRES_CONNECT_TIMEOUT_MAX:
+        raise ImproperlyConfigured(
+            f"{setting_name} must be an integer from 1 to "
+            f"{POSTGRES_CONNECT_TIMEOUT_MAX} seconds."
+        )
+    return timeout
 
 
 DEBUG = os.getenv("DJANGO_DEBUG", "True").lower() in {"true", "1", "yes"}
@@ -54,15 +137,20 @@ EMAIL_BACKEND = os.getenv(
     "EMAIL_BACKEND",
     "django.core.mail.backends.console.EmailBackend",
 ).strip()
+SMTP_EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
 if not DEBUG and EMAIL_BACKEND == "django.core.mail.backends.console.EmailBackend":
     raise ImproperlyConfigured(
         "Production requires EMAIL_BACKEND to be a non-console email backend "
         "when DJANGO_DEBUG=False."
     )
 EMAIL_HOST = os.getenv("EMAIL_HOST", "")
-if not DEBUG and not EMAIL_HOST.strip():
+if (
+    not DEBUG
+    and EMAIL_BACKEND == SMTP_EMAIL_BACKEND
+    and not EMAIL_HOST.strip()
+):
     raise ImproperlyConfigured(
-        "Production requires EMAIL_HOST when DJANGO_DEBUG=False."
+        "Production SMTP requires EMAIL_HOST when DJANGO_DEBUG=False."
     )
 EMAIL_PORT = int(os.getenv("EMAIL_PORT", "587"))
 EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "")
@@ -190,22 +278,10 @@ if DATABASE_URL:
             "DATABASE_URL must include a PostgreSQL host and database name."
         )
 
-    is_local_postgres_host = postgres_host.lower() in {
-        "localhost",
-        "127.0.0.1",
-        "::1",
-    }
-    hostaddr = postgres_options.get("hostaddr")
-    if hostaddr is not None:
-        hostaddrs = [address.strip() for address in hostaddr.split(",")]
-        is_local_postgres_host = (
-            is_local_postgres_host
-            and bool(hostaddrs)
-            and all(
-                _is_loopback_postgres_address(address)
-                for address in hostaddrs
-            )
-        )
+    is_local_postgres_host = _is_local_postgres_target(
+        postgres_host,
+        postgres_options,
+    )
     postgres_test_database_name = os.getenv(
         "POSTGRES_TEST_DB",
         "curator_forum_test",
@@ -216,18 +292,23 @@ if DATABASE_URL:
             "DATABASE_URL."
         )
 
-    raw_connect_timeout = postgres_options.get("connect_timeout", 10)
-    try:
-        connect_timeout = int(raw_connect_timeout)
-    except (TypeError, ValueError) as error:
-        raise ImproperlyConfigured(
-            "DATABASE_URL connect_timeout must be a positive integer."
-        ) from error
-    if connect_timeout < 1:
-        raise ImproperlyConfigured(
-            "DATABASE_URL connect_timeout must be a positive integer."
+    environment_connect_timeout = os.getenv(
+        "POSTGRES_CONNECT_TIMEOUT",
+        "",
+    ).strip()
+    if environment_connect_timeout:
+        postgres_options["connect_timeout"] = _parse_postgres_connect_timeout(
+            environment_connect_timeout,
+            "POSTGRES_CONNECT_TIMEOUT",
         )
-    postgres_options["connect_timeout"] = connect_timeout
+    else:
+        postgres_options["connect_timeout"] = _parse_postgres_connect_timeout(
+            postgres_options.get(
+                "connect_timeout",
+                POSTGRES_CONNECT_TIMEOUT_DEFAULT,
+            ),
+            "DATABASE_URL connect_timeout",
+        )
 
     postgres_sslmode = (
         os.getenv("POSTGRES_SSLMODE", "").strip().lower()
@@ -266,11 +347,10 @@ elif DATABASE_ENGINE == "postgresql":
         )
 
     postgres_host = os.getenv("POSTGRES_HOST", "127.0.0.1").strip()
-    is_local_postgres_host = postgres_host.lower() in {
-        "localhost",
-        "127.0.0.1",
-        "::1",
-    }
+    is_local_postgres_host = _is_local_postgres_target(
+        postgres_host,
+        {},
+    )
     postgres_sslmode = os.getenv("POSTGRES_SSLMODE", "").strip().lower()
     if not postgres_sslmode and not is_local_postgres_host:
         postgres_sslmode = "verify-full"
@@ -285,7 +365,18 @@ elif DATABASE_ENGINE == "postgresql":
             "when DJANGO_DEBUG=False."
         )
 
-    postgres_options = {}
+    raw_connect_timeout = os.getenv(
+        "POSTGRES_CONNECT_TIMEOUT",
+        str(POSTGRES_CONNECT_TIMEOUT_DEFAULT),
+    ).strip()
+    if not raw_connect_timeout:
+        raw_connect_timeout = str(POSTGRES_CONNECT_TIMEOUT_DEFAULT)
+    postgres_options = {
+        "connect_timeout": _parse_postgres_connect_timeout(
+            raw_connect_timeout,
+            "POSTGRES_CONNECT_TIMEOUT",
+        )
+    }
     if postgres_sslmode:
         postgres_options["sslmode"] = postgres_sslmode
     postgres_sslrootcert = os.getenv("POSTGRES_SSLROOTCERT", "").strip()

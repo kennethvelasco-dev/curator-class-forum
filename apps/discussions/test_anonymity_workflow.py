@@ -181,9 +181,25 @@ class ThreadListRenderingTests(WorkflowBase):
 
     def test_alias_is_stable_across_reloads(self):
         self.post_thread(self.starter, anonymous=True)
-        first = self.client.get(self.subject_url).content
-        second = self.client.get(self.subject_url).content
-        self.assertEqual(first, second)
+        first = self.client.get(self.subject_url)
+        second = self.client.get(self.subject_url)
+        first_identity = first.context["thread_items"][0]["identity"]
+        second_identity = second.context["thread_items"][0]["identity"]
+        persisted_alias = ThreadAlias.objects.get().label
+
+        self.assertTrue(first_identity.is_anonymous)
+        self.assertTrue(second_identity.is_anonymous)
+        self.assertEqual(first_identity.display_name, persisted_alias)
+        self.assertEqual(second_identity.display_name, persisted_alias)
+        for response in (first, second):
+            self.assertContains(
+                response,
+                (
+                    '<span class="author-identity__name">'
+                    f"{persisted_alias}</span>"
+                ),
+                html=True,
+            )
         self.assertEqual(ThreadAlias.objects.count(), 1)
 
     def test_template_context_carries_no_author_or_user_object(self):
