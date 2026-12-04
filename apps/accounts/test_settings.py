@@ -140,6 +140,7 @@ class DatabaseSettingsTests(unittest.TestCase):
     def run_settings_import(self, **overrides):
         environment = os.environ.copy()
         for key in (
+            "DATABASE_URL",
             "DATABASE_ENGINE",
             "POSTGRES_DB",
             "POSTGRES_USER",
@@ -152,6 +153,7 @@ class DatabaseSettingsTests(unittest.TestCase):
             "DJANGO_DEBUG",
             "DJANGO_SECRET_KEY",
             "DJANGO_ALLOWED_HOSTS",
+            "CSRF_TRUSTED_ORIGINS",
             "EMAIL_BACKEND",
             "PRIVATE_COR_STORAGE_ROOT",
         ):
@@ -178,7 +180,12 @@ class DatabaseSettingsTests(unittest.TestCase):
                     "import config.settings as settings; "
                     "print(json.dumps("
                     "{'engine': settings.DATABASE_ENGINE, "
-                    "'database': settings.DATABASES['default']}, "
+                    "'database': settings.DATABASES['default'], "
+                    "'debug': settings.DEBUG, "
+                    "'staticfiles_backend': settings.STORAGES['staticfiles']['BACKEND'], "
+                    "'middleware': settings.MIDDLEWARE, "
+                    "'csrf_trusted_origins': settings.CSRF_TRUSTED_ORIGINS, "
+                    "'secure_proxy_ssl_header': settings.SECURE_PROXY_SSL_HEADER}, "
                     "default=str))"
                 ),
             ],
@@ -206,6 +213,57 @@ class DatabaseSettingsTests(unittest.TestCase):
             str(PROJECT_ROOT / "db.sqlite3"),
         )
 
+    def test_sqlite_development_keeps_django_static_storage(self):
+        settings = self.get_settings(self.run_settings_import())
+
+        self.assertTrue(settings["debug"])
+        self.assertEqual(
+            settings["staticfiles_backend"],
+            "django.contrib.staticfiles.storage.StaticFilesStorage",
+        )
+        self.assertNotIn(
+            "whitenoise.middleware.WhiteNoiseMiddleware",
+            settings["middleware"],
+        )
+
+    def test_production_uses_whitenoise_and_manifest_static_storage(self):
+        settings = self.get_settings(
+            self.run_settings_import(
+                DJANGO_DEBUG="False",
+                EMAIL_BACKEND=SMTP_BACKEND,
+            )
+        )
+
+        self.assertEqual(
+            settings["staticfiles_backend"],
+            "whitenoise.storage.CompressedManifestStaticFilesStorage",
+        )
+        self.assertIn(
+            "whitenoise.middleware.WhiteNoiseMiddleware",
+            settings["middleware"],
+        )
+        self.assertEqual(
+            settings["secure_proxy_ssl_header"],
+            ["HTTP_X_FORWARDED_PROTO", "https"],
+        )
+
+    def test_csrf_trusted_origins_are_parsed_from_render_setting(self):
+        settings = self.get_settings(
+            self.run_settings_import(
+                CSRF_TRUSTED_ORIGINS=(
+                    "https://curator.example.test, https://staging.example.test"
+                )
+            )
+        )
+
+        self.assertEqual(
+            settings["csrf_trusted_origins"],
+            [
+                "https://curator.example.test",
+                "https://staging.example.test",
+            ],
+        )
+
     def test_explicit_sqlite_engine_uses_existing_database_path(self):
         settings = self.get_settings(
             self.run_settings_import(DATABASE_ENGINE="sqlite")
@@ -226,6 +284,82 @@ class DatabaseSettingsTests(unittest.TestCase):
             settings["database"]["ENGINE"],
             "django.db.backends.postgresql",
         )
+
+    def test_database_url_takes_precedence_and_decodes_credentials(self):
+        settings = self.get_settings(
+            self.run_settings_import(
+                DATABASE_ENGINE="sqlite",
+                DATABASE_URL=(
+                    "postgresql://curator:pass%40word@db.example.test:5432/"
+                    "curator?sslmode=verify-full"
+                ),
+            )
+        )
+
+        self.assertEqual(settings["engine"], "postgresql")
+        self.assertEqual(
+            settings["database"]["ENGINE"],
+            "django.db.backends.postgresql",
+        )
+        self.assertEqual(settings["database"]["NAME"], "curator")
+        self.assertEqual(settings["database"]["USER"], "curator")
+        self.assertEqual(settings["database"]["PASSWORD"], "pass@word")
+        self.assertEqual(
+            settings["database"]["OPTIONS"]["sslmode"],
+            "verify-full",
+        )
+        self.assertFalse(
+            settings["database"]["DISABLE_SERVER_SIDE_CURSORS"]
+        )
+
+    def test_database_url_defaults_remote_connections_to_full_tls(self):
+        settings = self.get_settings(
+            self.run_settings_import(
+                DATABASE_URL="postgresql://curator:secret@db.example.test/curator",
+                DJANGO_DEBUG="False",
+                EMAIL_BACKEND=SMTP_BACKEND,
+            )
+        )
+
+        self.assertEqual(
+            settings["database"]["OPTIONS"]["sslmode"],
+            "verify-full",
+        )
+
+    def test_database_url_preserves_loopback_without_tls_requirement(self):
+        settings = self.get_settings(
+            self.run_settings_import(
+                DATABASE_URL="postgresql://curator:secret@localhost/curator",
+            )
+        )
+
+        self.assertNotIn(
+            "sslmode",
+            settings["database"].get("OPTIONS", {}),
+        )
+
+    def test_database_url_rejects_non_postgresql_schemes(self):
+        result = self.run_settings_import(
+            DATABASE_URL="mysql://user:password@db.example.test/curator"
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ImproperlyConfigured", result.stderr)
+        self.assertIn("DATABASE_URL must use", result.stderr)
+
+    def test_database_url_rejects_weak_tls_for_remote_production(self):
+        result = self.run_settings_import(
+            DATABASE_URL=(
+                "postgresql://curator:secret@db.example.test/curator"
+                "?sslmode=require"
+            ),
+            DJANGO_DEBUG="False",
+            EMAIL_BACKEND=SMTP_BACKEND,
+        )
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("ImproperlyConfigured", result.stderr)
+        self.assertIn("sslmode=verify-full", result.stderr)
 
     def test_invalid_database_engine_is_rejected(self):
         result = self.run_settings_import(DATABASE_ENGINE="mysql")

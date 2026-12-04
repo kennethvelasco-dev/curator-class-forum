@@ -5,6 +5,7 @@ import os
 from copy import deepcopy
 from pathlib import Path
 
+import dj_database_url
 from django.core.exceptions import ImproperlyConfigured
 from django.utils.log import DEFAULT_LOGGING
 from dotenv import load_dotenv
@@ -28,6 +29,12 @@ ALLOWED_HOSTS = [
     for host in os.getenv("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")
     if host.strip()
 ]
+CSRF_TRUSTED_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv("CSRF_TRUSTED_ORIGINS", "").split(",")
+    if origin.strip()
+]
+SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
 INSTITUTIONAL_EMAIL_DOMAIN = os.getenv(
     "INSTITUTIONAL_EMAIL_DOMAIN",
@@ -101,6 +108,8 @@ MIDDLEWARE = [
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
+if not DEBUG:
+    MIDDLEWARE.insert(1, "whitenoise.middleware.WhiteNoiseMiddleware")
 
 LOGGING = deepcopy(DEFAULT_LOGGING)
 LOGGING["filters"]["redact_verification_tokens"] = {
@@ -142,9 +151,64 @@ WSGI_APPLICATION = "config.wsgi.application"
 # Database
 # https://docs.djangoproject.com/en/5.2/ref/settings/#databases
 
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 DATABASE_ENGINE = os.getenv("DATABASE_ENGINE", "sqlite").strip().lower()
 
-if DATABASE_ENGINE == "postgresql":
+if DATABASE_URL:
+    database_url_scheme = DATABASE_URL.partition("://")[0].lower()
+    if database_url_scheme not in {"postgres", "postgresql"}:
+        raise ImproperlyConfigured(
+            "DATABASE_URL must use the postgres:// or postgresql:// scheme."
+        )
+
+    url_database = dj_database_url.parse(
+        DATABASE_URL,
+        conn_max_age=60,
+        conn_health_checks=True,
+    )
+    DATABASE_ENGINE = "postgresql"
+    postgres_host = url_database["HOST"].strip()
+    is_local_postgres_host = postgres_host.lower() in {
+        "localhost",
+        "127.0.0.1",
+        "::1",
+    }
+    postgres_test_database_name = os.getenv(
+        "POSTGRES_TEST_DB",
+        "curator_forum_test",
+    )
+    if url_database["NAME"] == postgres_test_database_name:
+        raise ImproperlyConfigured(
+            "POSTGRES_TEST_DB must differ from the database configured by "
+            "DATABASE_URL."
+        )
+
+    postgres_options = url_database.setdefault("OPTIONS", {})
+    postgres_sslmode = (
+        postgres_options.get("sslmode")
+        or os.getenv("POSTGRES_SSLMODE", "").strip().lower()
+    )
+    if not postgres_sslmode and not is_local_postgres_host:
+        postgres_sslmode = "verify-full"
+    if (
+        not DEBUG
+        and not is_local_postgres_host
+        and postgres_sslmode != "verify-full"
+    ):
+        raise ImproperlyConfigured(
+            "Remote PostgreSQL connections require sslmode=verify-full "
+            "in DATABASE_URL when DJANGO_DEBUG=False."
+        )
+    if postgres_sslmode:
+        postgres_options["sslmode"] = postgres_sslmode
+    postgres_sslrootcert = os.getenv("POSTGRES_SSLROOTCERT", "").strip()
+    if postgres_sslrootcert:
+        postgres_options.setdefault("sslrootcert", postgres_sslrootcert)
+
+    url_database["TEST"] = {"NAME": postgres_test_database_name}
+    DATABASES = {"default": url_database}
+
+elif DATABASE_ENGINE == "postgresql":
     postgres_database_name = os.getenv("POSTGRES_DB", "curator_forum")
     postgres_test_database_name = os.getenv(
         "POSTGRES_TEST_DB",
@@ -259,8 +323,21 @@ USE_TZ = True
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/5.2/howto/static-files/
 
-STATIC_URL = "static/"
+STATIC_URL = "/static/"
 STATICFILES_DIRS = [BASE_DIR / "static"]
+STATIC_ROOT = BASE_DIR / "staticfiles"
+STORAGES = {
+    "default": {
+        "BACKEND": "django.core.files.storage.FileSystemStorage",
+    },
+    "staticfiles": {
+        "BACKEND": (
+            "django.contrib.staticfiles.storage.StaticFilesStorage"
+            if DEBUG
+            else "whitenoise.storage.CompressedManifestStaticFilesStorage"
+        ),
+    },
+}
 
 # Default primary key field type
 # https://docs.djangoproject.com/en/5.2/ref/settings/#default-auto-field
