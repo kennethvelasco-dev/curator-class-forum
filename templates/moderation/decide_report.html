@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+
+{% block title %}Review report | Curator{% endblock %}
+
+{% block content %}
+<section class="subject-page">
+    <p class="eyebrow">{{ server_name }}</p>
+    <h1>Review reported content</h1>
+    <p>Reason: {{ report_reason }}</p>
+    <h2>{{ target_label }}: {{ target_title }}</h2>
+    <div>{{ target_body|linebreaks }}</div>
+    <form method="post" class="account-form">
+        {% csrf_token %}
+        {% for error in form.non_field_errors %}
+        <p class="form-error">{{ error }}</p>
+        {% endfor %}
+        {% for field in form %}
+        <div class="form-field">
+            {{ field.label_tag }}
+            {{ field }}
+            {% for error in field.errors %}<p class="form-error">{{ error }}</p>{% endfor %}
+        </div>
+        {% endfor %}
+        <button type="submit" class="button">Record outcome</button>
+    </form>
+</section>
+{% endblock %}

@@ -1,5 +1,6 @@
 """Regression tests for the loopback-only test database safety guard."""
 
+import os
 from unittest.mock import patch
 
 from django.core.exceptions import ImproperlyConfigured
@@ -53,8 +54,31 @@ _PG_EMPTY_HOST = {
     }
 }
 
+_PG_LOOPBACK_REMOTE_HOSTADDR = {
+    "default": {
+        **_PG_LOOPBACK["default"],
+        "HOST": "localhost",
+        "OPTIONS": {"hostaddr": "198.51.100.10"},
+    }
+}
+
 
 class AssertTestDatabaseAliasesAreLocalTests(SimpleTestCase):
+    def setUp(self):
+        super().setUp()
+        routing_environment = {
+            name: ""
+            for name in (
+                "PGHOST",
+                "PGHOSTADDR",
+                "PGSERVICE",
+                "PGSERVICEFILE",
+            )
+        }
+        environment_patch = patch.dict(os.environ, routing_environment)
+        environment_patch.start()
+        self.addCleanup(environment_patch.stop)
+
     @override_settings(DATABASES=_SQLITE)
     def test_sqlite_is_allowed(self):
         assert_test_database_aliases_are_local(None)
@@ -63,23 +87,135 @@ class AssertTestDatabaseAliasesAreLocalTests(SimpleTestCase):
     def test_loopback_postgres_is_allowed(self):
         assert_test_database_aliases_are_local(None)
 
-    @override_settings(DATABASES={
-        "default": {
-            **_PG_LOOPBACK["default"],
-            "HOST": "localhost",
+    @override_settings(
+        DATABASES={
+            "default": {
+                **_PG_LOOPBACK["default"],
+                "HOST": "localhost",
+            }
         }
-    })
+    )
     def test_localhost_postgres_is_allowed(self):
         assert_test_database_aliases_are_local(None)
 
-    @override_settings(DATABASES={
-        "default": {
-            **_PG_LOOPBACK["default"],
-            "HOST": "::1",
+    @override_settings(
+        DATABASES={
+            "default": {
+                **_PG_LOOPBACK["default"],
+                "HOST": "::1",
+            }
         }
-    })
+    )
     def test_ipv6_loopback_postgres_is_allowed(self):
         assert_test_database_aliases_are_local(None)
+
+    @override_settings(
+        DATABASES={
+            "default": {
+                **_PG_LOOPBACK["default"],
+                "HOST": "localhost",
+                "OPTIONS": {"hostaddr": "127.0.0.1,::1"},
+            }
+        }
+    )
+    def test_loopback_hostaddr_is_allowed(self):
+        assert_test_database_aliases_are_local(None)
+
+    @override_settings(DATABASES=_PG_LOOPBACK_REMOTE_HOSTADDR)
+    def test_loopback_hostname_with_remote_hostaddr_is_rejected(self):
+        with self.assertRaises(ImproperlyConfigured):
+            assert_test_database_aliases_are_local(None)
+
+    @override_settings(
+        DATABASES={
+            "default": {
+                **_PG_LOOPBACK["default"],
+                "HOST": "localhost",
+                "OPTIONS": {"host": "db.example.test"},
+            }
+        }
+    )
+    def test_loopback_host_with_remote_options_host_is_rejected(self):
+        with self.assertRaises(ImproperlyConfigured):
+            assert_test_database_aliases_are_local(None)
+
+    @override_settings(
+        DATABASES={
+            "default": {
+                **_PG_LOOPBACK["default"],
+                "HOST": "localhost",
+                "OPTIONS": {"host": "127.0.0.1"},
+            }
+        }
+    )
+    def test_loopback_options_host_is_allowed(self):
+        assert_test_database_aliases_are_local(None)
+
+    @override_settings(
+        DATABASES={
+            "default": {
+                **_PG_LOOPBACK["default"],
+                "OPTIONS": {"hostaddr": "127.0.0.1,198.51.100.10"},
+            }
+        }
+    )
+    def test_mixed_loopback_and_remote_hostaddr_is_rejected(self):
+        with self.assertRaises(ImproperlyConfigured):
+            assert_test_database_aliases_are_local(None)
+
+    @override_settings(
+        DATABASES={
+            "default": {
+                **_PG_LOOPBACK["default"],
+                "OPTIONS": {"service": "remote-test-service"},
+            }
+        }
+    )
+    def test_postgres_service_option_is_rejected(self):
+        with self.assertRaises(ImproperlyConfigured):
+            assert_test_database_aliases_are_local(None)
+
+    @override_settings(
+        DATABASES={
+            "default": {
+                **_PG_LOOPBACK["default"],
+                "OPTIONS": {"servicefile": "remote-service.conf"},
+            }
+        }
+    )
+    def test_postgres_service_file_option_is_rejected(self):
+        with self.assertRaises(ImproperlyConfigured):
+            assert_test_database_aliases_are_local(None)
+
+    @override_settings(
+        DATABASES={
+            "default": {
+                **_PG_LOOPBACK["default"],
+                "OPTIONS": {"conninfo": "host=db.example.test"},
+            }
+        }
+    )
+    def test_postgres_conninfo_option_is_rejected(self):
+        with self.assertRaises(ImproperlyConfigured):
+            assert_test_database_aliases_are_local(None)
+
+    @override_settings(DATABASES=_PG_LOOPBACK)
+    def test_postgres_service_environment_is_rejected(self):
+        with patch.dict(os.environ, {"PGSERVICE": "remote-test-service"}):
+            with self.assertRaises(ImproperlyConfigured):
+                assert_test_database_aliases_are_local(None)
+
+    @override_settings(DATABASES=_PG_LOOPBACK)
+    def test_remote_libpq_host_environment_is_rejected(self):
+        with patch.dict(os.environ, {"PGHOST": "db.example.test"}):
+            with self.assertRaises(ImproperlyConfigured):
+                assert_test_database_aliases_are_local(None)
+
+    @override_settings(DATABASES=_PG_LOOPBACK)
+    def test_remote_libpq_hostaddr_environment_is_rejected(self):
+        with patch.dict(os.environ, {"PGHOSTADDR": "198.51.100.10"}):
+            with self.assertRaises(ImproperlyConfigured):
+                assert_test_database_aliases_are_local(None)
 
     @override_settings(DATABASES=_PG_REMOTE)
     def test_remote_postgres_is_rejected(self):
@@ -107,18 +243,22 @@ class AssertTestDatabaseAliasesAreLocalTests(SimpleTestCase):
         with self.assertRaises(ImproperlyConfigured):
             assert_test_database_aliases_are_local({"default": False})
 
-    @override_settings(DATABASES={
-        "default": _SQLITE["default"],
-        "analytics": _PG_REMOTE["default"],
-    })
+    @override_settings(
+        DATABASES={
+            "default": _SQLITE["default"],
+            "analytics": _PG_REMOTE["default"],
+        }
+    )
     def test_aliases_none_inspects_all_configured_databases(self):
         with self.assertRaises(ImproperlyConfigured):
             assert_test_database_aliases_are_local(None)
 
-    @override_settings(DATABASES={
-        "default": _SQLITE["default"],
-        "analytics": _PG_REMOTE["default"],
-    })
+    @override_settings(
+        DATABASES={
+            "default": _SQLITE["default"],
+            "analytics": _PG_REMOTE["default"],
+        }
+    )
     def test_populated_aliases_can_limit_inspection_to_sqlite_only(self):
         assert_test_database_aliases_are_local({"default": False})
 

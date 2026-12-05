@@ -1,245 +1,322 @@
-"""In-app notification creation and event-dispatch service (Issue #42 / FR-038).
+"""Notification dispatch and recipient-scoped state changes."""
 
-Nested replies are deferred. Reply notifications cover the thread author and
-prior single-level reply authors on the same thread, excluding the actor.
-"""
+from hashlib import sha256
 
-from django.contrib.auth import get_user_model
-from django.core import signing
-from django.db import IntegrityError
+from django.core.exceptions import ObjectDoesNotExist
+from django.db import DEFAULT_DB_ALIAS, transaction
+from django.urls import reverse
+from django.utils import timezone
+from django.utils.formats import date_format
 
-from apps.announcements.services import VERSION_TOKEN_SALT, make_announcement_version_token
-from apps.discussions.models import Reply
+from apps.discussions.models import ModerationStatus
 from apps.notifications.models import Notification, NotificationKind
-from core.sprint4_integrations import get_channel_member_ids
+from apps.servers.models import Membership, MembershipStatus
+from apps.servers.services.access import user_can_access_channel
 
 
-def create_notification(
+RECENT_NOTIFICATION_LIMIT = 8
+UNAVAILABLE_NOTIFICATION_MESSAGE = (
+    "This notification's target is no longer available."
+)
+
+
+def _active_recipients(
+    channel,
     *,
-    recipient,
+    excluded_user_ids,
+    included_user_ids=None,
+):
+    memberships = Membership.objects.filter(
+        server_id=channel.server_id,
+        server__is_active=True,
+        status=MembershipStatus.ACTIVE,
+        user__is_active=True,
+        user__is_email_verified=True,
+    ).exclude(user_id__in=excluded_user_ids)
+    if included_user_ids is not None:
+        memberships = memberships.filter(user_id__in=included_user_ids)
+    memberships = (
+        memberships.select_related("user").order_by("user_id")
+    )
+    seen_user_ids = set()
+    for membership in memberships:
+        if membership.user_id in seen_user_ids:
+            continue
+        seen_user_ids.add(membership.user_id)
+        if user_can_access_channel(membership.user, channel):
+            yield membership.user
+
+
+def _dispatch(
+    *,
+    channel,
+    excluded_user_ids,
+    event_key,
     kind,
     message,
-    actor=None,
     announcement=None,
-    thread=None,
     reply=None,
-    target_type="",
-    target_id=None,
-    idempotency_key="",
+    included_user_ids=None,
 ):
-    """Create one recipient-owned record.
-
-    Returns ``(notification, created)``. ``created`` is True only when a new
-    row was inserted. Idempotent retries return the existing row with
-    ``created=False``.
-    """
-    if recipient is None or not getattr(recipient, "is_active", False):
-        return None, False
-    if actor is not None and recipient.pk == actor.pk:
-        return None, False
-
-    if announcement is not None and not target_type:
-        target_type = "announcement"
-        target_id = getattr(announcement, "pk", target_id)
-
-    defaults = {
-        "actor": actor,
-        "kind": kind,
-        "notification_type": kind,
-        "title": dict(NotificationKind.choices).get(kind, "Notification"),
-        "message": message,
-        "announcement": announcement,
-        "thread": thread,
-        "reply": reply,
-        "target_type": target_type or "",
-        "target_id": target_id,
-    }
-
-    if not idempotency_key:
-        notification = Notification.objects.create(
-            recipient=recipient,
-            idempotency_key="",
-            **defaults,
-        )
-        notification.link = notification.build_internal_link()
-        notification.save(update_fields=("link",))
-        return notification, True
-
-    try:
-        notification, created = Notification.objects.get_or_create(
-            recipient=recipient,
-            idempotency_key=idempotency_key,
-            defaults=defaults,
-        )
-    except IntegrityError:
-        notification = Notification.objects.filter(
-            recipient=recipient,
-            idempotency_key=idempotency_key,
-        ).first()
-        if notification is None:
-            raise
-        created = False
-    if created and notification is not None and not notification.link:
-        notification.link = notification.build_internal_link()
-        notification.save(update_fields=("link",))
-    return notification, created
+    target = {"announcement": announcement, "reply": reply}
+    created_notifications = []
+    with transaction.atomic():
+        for recipient in _active_recipients(
+            channel,
+            excluded_user_ids=excluded_user_ids,
+            included_user_ids=included_user_ids,
+        ):
+            notification, created = Notification.objects.get_or_create(
+                user=recipient,
+                event_key=event_key,
+                defaults={
+                    **target,
+                    "kind": kind,
+                    "message": message,
+                },
+            )
+            if created:
+                created_notifications.append(notification)
+    return created_notifications
 
 
-def _announcement_event_key(announcement, *, edited):
-    """Stable event identity for announcement notifications.
-
-    Publish uses submission_id. Edit uses the post-save version-token digest so
-    repeated successful edits produce distinct keys without relying on
-    updated_at (which does not exist on Announcement).
-    """
-    if not edited:
-        return f"published:{announcement.submission_id}"
-    server_id = announcement.subject_channel.server_id
-    token = make_announcement_version_token(announcement, server_id)
-    payload = signing.loads(token, salt=VERSION_TOKEN_SALT)
-    return f"edited:{payload['digest']}"
-
-
-def notify_announcement(announcement, *, edited=False, actor=None, event_key=None):
-    """Notify subject-channel members about a published or edited announcement.
-
-    Returns the number of **newly created** notification rows only.
-    """
-    kind = (
-        NotificationKind.ANNOUNCEMENT_EDITED
-        if edited
-        else NotificationKind.ANNOUNCEMENT_PUBLISHED
+def notify_announcement_published(announcement):
+    if announcement.pk is None:
+        raise ValueError("A persisted announcement is required.")
+    return _dispatch(
+        channel=announcement.subject_channel,
+        excluded_user_ids={announcement.author_id},
+        event_key="announcement:{}:published".format(announcement.pk),
+        kind=Notification.Kind.ANNOUNCEMENT_PUBLISHED,
+        message="New announcement: {}".format(announcement.title),
+        announcement=announcement,
     )
-    title = getattr(announcement, "title", "Announcement")
-    message = (
-        f"An announcement was edited: {title}"
-        if edited
-        else f"New announcement: {title}"
-    )
-    subject_channel = getattr(announcement, "subject_channel", None)
-    recipients = (
-        get_channel_member_ids(channel=subject_channel) if subject_channel else []
-    )
-    if event_key is None:
-        event_key = _announcement_event_key(announcement, edited=edited)
-    key_base = f"announcement:{announcement.pk}:{event_key}"
 
-    created_count = 0
-    user_model = get_user_model()
-    for user_id in recipients:
-        if actor is not None and user_id == actor.pk:
-            continue
-        user = user_model._default_manager.filter(pk=user_id, is_active=True).first()
-        if user is None:
-            continue
-        notification, created = create_notification(
-            recipient=user,
-            actor=actor,
-            kind=kind,
-            message=message,
-            announcement=announcement,
-            target_type="announcement",
-            target_id=announcement.pk,
-            idempotency_key=f"{key_base}:user:{user_id}",
-        )
-        if created and notification is not None:
-            created_count += 1
-    return created_count
+
+def notify_announcement_edited(announcement, *, version_token):
+    if announcement.pk is None:
+        raise ValueError("A persisted announcement is required.")
+    if not version_token:
+        raise ValueError("An edit version token is required.")
+    token_digest = sha256(version_token.encode("utf-8")).hexdigest()
+    return _dispatch(
+        channel=announcement.subject_channel,
+        excluded_user_ids={announcement.author_id},
+        event_key="announcement:{}:edited:{}".format(
+            announcement.pk,
+            token_digest,
+        ),
+        kind=Notification.Kind.ANNOUNCEMENT_EDITED,
+        message="Announcement updated: {}".format(announcement.title),
+        announcement=announcement,
+    )
 
 
 def notify_reply_created(reply):
-    """Notify thread participants about a new single-level reply.
-
-    Returns the number of newly created notification rows.
-    """
-    if reply is None:
-        return 0
+    if reply.pk is None:
+        raise ValueError("A persisted reply is required.")
     thread = reply.thread
-    recipient_ids = set()
-    if thread.author_id and thread.author_id != reply.author_id:
-        recipient_ids.add(thread.author_id)
-
-    prior_author_ids = (
-        Reply.objects.filter(thread_id=thread.pk)
-        .exclude(pk=reply.pk)
-        .exclude(author_id=reply.author_id)
-        .values_list("author_id", flat=True)
-        .distinct()
-    )
-    recipient_ids.update(prior_author_ids)
-
-    created_count = 0
-    user_model = get_user_model()
-    for user_id in sorted(recipient_ids):
-        user = user_model._default_manager.filter(pk=user_id, is_active=True).first()
-        if user is None:
-            continue
-        notification, created = create_notification(
-            recipient=user,
-            actor=reply.author,
-            kind=NotificationKind.REPLY,
-            message=f"New reply in: {thread.title}",
-            thread=thread,
-            reply=reply,
-            target_type="reply",
-            target_id=reply.pk,
-            idempotency_key=f"reply:{reply.pk}:user:{user_id}",
+    participant_ids = set(
+        thread.replies.exclude(pk=reply.pk).values_list(
+            "author_id",
+            flat=True,
         )
-        if created and notification is not None:
-            created_count += 1
-    return created_count
-
-
-def notify_moderation_outcome(*, recipient, actor, target, message, outcome_key):
-    """Notify after a moderation outcome. outcome_key is required for idempotency."""
-    if not outcome_key:
-        raise ValueError("outcome_key is required for moderation notification idempotency.")
-
-    thread = target if hasattr(target, "replies") else getattr(target, "thread", None)
-    reply = target if isinstance(target, Reply) else None
-    target_type = (
-        "reply" if reply is not None else "thread" if thread is not None else "moderation"
     )
-    target_id = getattr(target, "pk", None)
-    notification, created = create_notification(
-        recipient=recipient,
-        actor=actor,
-        kind=NotificationKind.MODERATION,
-        message=message,
-        thread=thread,
+    participant_ids.add(thread.author_id)
+    participant_ids.discard(reply.author_id)
+    if not participant_ids:
+        return []
+    return _dispatch(
+        channel=thread.channel,
+        excluded_user_ids={reply.author_id},
+        included_user_ids=participant_ids,
+        event_key="reply:{}".format(reply.pk),
+        kind=Notification.Kind.THREAD_REPLY,
+        message="New reply in: {}".format(thread.title),
         reply=reply,
-        target_type=target_type,
-        target_id=target_id,
-        idempotency_key=(
-            f"moderation:{outcome_key}:{target_type}:{target_id}:{recipient.pk}"
+    )
+
+
+def notify_moderation_outcome(*, report, audit):
+    """Notify only the owner of the content receiving a moderation decision."""
+    if report.pk is None or audit.pk is None:
+        raise ValueError("Persisted report and audit records are required.")
+    if (
+        audit.report_id != report.pk
+        or report.outcome not in ("hidden", "removed")
+        or audit.action != report.outcome
+    ):
+        raise ValueError("The audit record does not match the moderation outcome.")
+    if report.thread_id is not None:
+        recipient_id = report.thread.author_id
+        target = {"thread": report.thread, "reply": None}
+        target_name = "thread"
+    elif report.reply_id is not None:
+        recipient_id = report.reply.author_id
+        target = {"thread": None, "reply": report.reply}
+        target_name = "reply"
+    else:
+        raise ValueError("The moderation report must identify its content.")
+    outcome = "removed" if report.outcome == "removed" else "hidden"
+    db_alias = audit._state.db or DEFAULT_DB_ALIAS
+    with transaction.atomic(using=db_alias):
+        Notification.objects.using(db_alias).get_or_create(
+            user_id=recipient_id,
+            event_key=f"moderation-audit:{audit.pk}",
+            defaults={
+                **target,
+                "kind": NotificationKind.MODERATION_OUTCOME,
+                "message": (
+                    f"Your {target_name} was {outcome} by a moderator. "
+                    f"Reason: {report.outcome_reason}"
+                ),
+            },
+        )
+
+
+def notify_authorship_view(*, audit):
+    """Notify the anonymous author without disclosing the viewer's identity."""
+    if (
+        audit.pk is None
+        or audit.reply_id is None
+        or audit.action != "authorship_viewed"
+    ):
+        raise ValueError("A persisted authorship-view audit record is required.")
+    db_alias = audit._state.db or DEFAULT_DB_ALIAS
+    with transaction.atomic(using=db_alias):
+        Notification.objects.using(db_alias).get_or_create(
+            user_id=audit.reply.author_id,
+            event_key=f"moderation-audit:{audit.pk}",
+            defaults={
+                "kind": NotificationKind.AUTHORSHIP_VIEWED,
+                "message": "Your identity was viewed for an anonymous reply.",
+                "reply_id": audit.reply_id,
+            },
+        )
+
+
+def mark_notification_as_read(*, user, notification_id):
+    with transaction.atomic():
+        notification = Notification.objects.select_for_update().get(
+            pk=notification_id,
+            user_id=user.pk,
+        )
+        if not notification.is_read:
+            notification.is_read = True
+            notification.save(update_fields=("is_read",))
+    return notification
+
+
+def get_notification_target_url(*, notification, user):
+    """Return a target URL only when the recipient can still access it."""
+    if (
+        user is None
+        or not getattr(user, "is_authenticated", False)
+        or not getattr(user, "is_active", False)
+        or not getattr(user, "is_email_verified", False)
+    ):
+        return None
+
+    try:
+        if notification.announcement_id is not None:
+            channel = notification.announcement.subject_channel
+
+        elif notification.reply_id is not None:
+            reply = notification.reply
+            thread = reply.thread
+            channel = thread.channel
+
+            if (
+                thread.moderation_status != ModerationStatus.VISIBLE
+                and thread.author_id != user.pk
+            ):
+                return None
+
+            if (
+                reply.moderation_status != ModerationStatus.VISIBLE
+                and reply.author_id != user.pk
+            ):
+                return None
+
+        elif notification.thread_id is not None:
+            thread = notification.thread
+            channel = thread.channel
+
+            if (
+                thread.moderation_status != ModerationStatus.VISIBLE
+                and thread.author_id != user.pk
+            ):
+                return None
+
+        else:
+            return None
+
+    except ObjectDoesNotExist:
+        return None
+
+    if not user_can_access_channel(user, channel):
+        return None
+
+    return notification.target_url
+
+
+def get_notification_display_item(*, notification, user):
+    target_url = get_notification_target_url(
+        notification=notification,
+        user=user,
+    )
+    return {
+        "notification": notification,
+        "message": (
+            notification.message
+            if target_url is not None
+            else UNAVAILABLE_NOTIFICATION_MESSAGE
         ),
+        "target_url": target_url,
+        "open_url": reverse(
+            "notifications:open",
+            kwargs={"notification_id": notification.pk},
+        ),
+        "mark_read_url": reverse(
+            "notifications:mark_read",
+            kwargs={"notification_id": notification.pk},
+        ),
+        "timestamp": date_format(
+            timezone.localtime(notification.created_at),
+            "M j, Y, g:i a",
+        ),
+        "timestamp_iso": timezone.localtime(
+            notification.created_at,
+        ).isoformat(),
+    }
+
+
+def get_notification_center_data(*, user):
+    if (
+        user is None
+        or not getattr(user, "is_authenticated", False)
+        or not getattr(user, "is_active", False)
+        or not getattr(user, "is_email_verified", False)
+    ):
+        return {"unread_count": 0, "items": []}
+
+    notifications = Notification.objects.filter(user_id=user.pk)
+    unread_count = notifications.filter(is_read=False).count()
+    recent_notifications = (
+        notifications.select_related(
+            "announcement__subject_channel__server",
+            "reply__thread__channel__server",
+            "thread__channel__server",
+        )
+        .order_by("-created_at", "-pk")[:RECENT_NOTIFICATION_LIMIT]
     )
-    return notification, created
-
-
-def notify_authorship_view(*, author, viewer, reply, event_key):
-    """Notify true author after authorized authorship reveal (US-17)."""
-    if not event_key:
-        raise ValueError("event_key is required for authorship-view idempotency.")
-    return create_notification(
-        recipient=author,
-        actor=viewer,
-        kind=NotificationKind.AUTHORSHIP_VIEW,
-        message="A privileged account viewed the authorship of one of your replies.",
-        thread=reply.thread,
-        reply=reply,
-        target_type="reply",
-        target_id=reply.pk,
-        idempotency_key=f"authorship-view:{event_key}:reply:{reply.pk}:author:{author.pk}",
-    )
-
-
-def dispatch_domain_event(*, event_name, source_object, actor=None):
-    """Canonical event boundary used by core.sprint4_integrations."""
-    if event_name == "announcement.published":
-        return notify_announcement(source_object, edited=False, actor=actor)
-    if event_name == "announcement.edited":
-        return notify_announcement(source_object, edited=True, actor=actor)
-    if event_name == "reply.created":
-        return notify_reply_created(source_object)
-    raise ValueError(f"Unsupported Sprint 4 notification event: {event_name}")
+    return {
+        "unread_count": unread_count,
+        "items": [
+            get_notification_display_item(
+                notification=notification,
+                user=user,
+            )
+            for notification in recent_notifications
+        ],
+    }

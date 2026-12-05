@@ -3,8 +3,10 @@
 import math
 import os
 from copy import deepcopy
+from ipaddress import ip_address
 from pathlib import Path
 
+import dj_database_url
 from django.core.exceptions import ImproperlyConfigured
 from django.utils.log import DEFAULT_LOGGING
 from dotenv import load_dotenv
@@ -13,7 +15,98 @@ from config.storage_settings import build_cor_storage_config
 
 
 BASE_DIR = Path(__file__).resolve().parent.parent
+_POSTGRES_ROUTING_OPTIONS = frozenset({"service", "servicefile", "conninfo"})
 load_dotenv(BASE_DIR / ".env")
+
+
+def _is_loopback_postgres_address(address):
+    try:
+        return ip_address(address).is_loopback
+    except ValueError:
+        return False
+
+
+def _is_loopback_postgres_host(host):
+    if not isinstance(host, str):
+        return False
+    hosts = host.split(",")
+    return bool(hosts) and all(
+        candidate.strip().lower() in {"localhost", "127.0.0.1", "::1"}
+        for candidate in hosts
+    )
+
+
+def _is_local_postgres_target(host, options):
+    if not _is_loopback_postgres_host(host):
+        return False
+
+    normalized_options = {
+        str(key).lower(): value for key, value in options.items()
+    }
+    options_host = normalized_options.get("host")
+    if options_host is not None and not _is_loopback_postgres_host(
+        options_host
+    ):
+        return False
+
+    hostaddr = normalized_options.get("hostaddr")
+    if hostaddr is not None:
+        hostaddrs = (
+            hostaddr.split(",")
+            if isinstance(hostaddr, str)
+            else hostaddr
+            if isinstance(hostaddr, (list, tuple))
+            else ()
+        )
+        if not hostaddrs or not all(
+            _is_loopback_postgres_address(str(address).strip())
+            for address in hostaddrs
+        ):
+            return False
+
+    if any(key in normalized_options for key in _POSTGRES_ROUTING_OPTIONS):
+        return False
+
+    if any(os.getenv(name) for name in ("PGSERVICE", "PGSERVICEFILE")):
+        return False
+
+    for name in ("PGHOST", "PGHOSTADDR"):
+        environment_target = os.getenv(name)
+        if environment_target:
+            is_local = (
+                _is_loopback_postgres_host(environment_target)
+                if name == "PGHOST"
+                else all(
+                    _is_loopback_postgres_address(address.strip())
+                    for address in environment_target.split(",")
+                )
+            )
+            if not is_local:
+                return False
+
+    return True
+
+
+POSTGRES_CONNECT_TIMEOUT_DEFAULT = 10
+POSTGRES_CONNECT_TIMEOUT_MAX = 60
+
+
+def _parse_postgres_connect_timeout(value, setting_name):
+    try:
+        timeout = int(value)
+    except (TypeError, ValueError, OverflowError) as error:
+        raise ImproperlyConfigured(
+            f"{setting_name} must be an integer from 1 to "
+            f"{POSTGRES_CONNECT_TIMEOUT_MAX} seconds."
+        ) from error
+
+    if not 1 <= timeout <= POSTGRES_CONNECT_TIMEOUT_MAX:
+        raise ImproperlyConfigured(
+            f"{setting_name} must be an integer from 1 to "
+            f"{POSTGRES_CONNECT_TIMEOUT_MAX} seconds."
+        )
+    return timeout
+
 
 DEBUG = os.getenv("DJANGO_DEBUG", "True").lower() in {"true", "1", "yes"}
 
@@ -28,6 +121,17 @@ ALLOWED_HOSTS = [
     for host in os.getenv("DJANGO_ALLOWED_HOSTS", "localhost,127.0.0.1").split(",")
     if host.strip()
 ]
+CSRF_TRUSTED_ORIGINS = [
+    origin.strip()
+    for origin in os.getenv("CSRF_TRUSTED_ORIGINS", "").split(",")
+    if origin.strip()
+]
+TRUST_PROXY_SSL_HEADER = (
+    os.getenv("DJANGO_TRUST_PROXY_SSL_HEADER", "False").lower()
+    in {"true", "1", "yes"}
+)
+if TRUST_PROXY_SSL_HEADER:
+    SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
 
 INSTITUTIONAL_EMAIL_DOMAIN = os.getenv(
     "INSTITUTIONAL_EMAIL_DOMAIN",
@@ -38,12 +142,21 @@ EMAIL_BACKEND = os.getenv(
     "EMAIL_BACKEND",
     "django.core.mail.backends.console.EmailBackend",
 ).strip()
+SMTP_EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
 if not DEBUG and EMAIL_BACKEND == "django.core.mail.backends.console.EmailBackend":
     raise ImproperlyConfigured(
         "Production requires EMAIL_BACKEND to be a non-console email backend "
         "when DJANGO_DEBUG=False."
     )
 EMAIL_HOST = os.getenv("EMAIL_HOST", "")
+if (
+    not DEBUG
+    and EMAIL_BACKEND == SMTP_EMAIL_BACKEND
+    and not EMAIL_HOST.strip()
+):
+    raise ImproperlyConfigured(
+        "Production SMTP requires EMAIL_HOST when DJANGO_DEBUG=False."
+    )
 EMAIL_PORT = int(os.getenv("EMAIL_PORT", "587"))
 EMAIL_HOST_USER = os.getenv("EMAIL_HOST_USER", "")
 EMAIL_HOST_PASSWORD = os.getenv("EMAIL_HOST_PASSWORD", "")
@@ -101,6 +214,8 @@ MIDDLEWARE = [
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
+if not DEBUG:
+    MIDDLEWARE.insert(1, "whitenoise.middleware.WhiteNoiseMiddleware")
 
 LOGGING = deepcopy(DEFAULT_LOGGING)
 LOGGING["filters"]["redact_verification_tokens"] = {
@@ -130,7 +245,7 @@ TEMPLATES = [
                 "django.template.context_processors.request",
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
-                "apps.notifications.context_processors.notification_context",
+                "apps.notifications.context_processors.notification_center",
             ],
         },
     },
@@ -142,9 +257,89 @@ WSGI_APPLICATION = "config.wsgi.application"
 # Database
 # https://docs.djangoproject.com/en/5.2/ref/settings/#databases
 
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 DATABASE_ENGINE = os.getenv("DATABASE_ENGINE", "sqlite").strip().lower()
 
-if DATABASE_ENGINE == "postgresql":
+if DATABASE_URL:
+    database_url_scheme = DATABASE_URL.partition("://")[0].lower()
+    if database_url_scheme not in {"postgres", "postgresql"}:
+        raise ImproperlyConfigured(
+            "DATABASE_URL must use the postgres:// or postgresql:// scheme."
+        )
+
+    url_database = dj_database_url.parse(
+        DATABASE_URL,
+        conn_max_age=60,
+        conn_health_checks=True,
+    )
+    DATABASE_ENGINE = "postgresql"
+    postgres_host = url_database["HOST"].strip()
+    postgres_options = url_database.setdefault("OPTIONS", {})
+    query_database_name = postgres_options.pop("dbname", None)
+    if query_database_name:
+        url_database["NAME"] = query_database_name
+    if not postgres_host or not url_database["NAME"]:
+        raise ImproperlyConfigured(
+            "DATABASE_URL must include a PostgreSQL host and database name."
+        )
+
+    is_local_postgres_host = _is_local_postgres_target(
+        postgres_host,
+        postgres_options,
+    )
+    postgres_test_database_name = os.getenv(
+        "POSTGRES_TEST_DB",
+        "curator_forum_test",
+    )
+    if url_database["NAME"] == postgres_test_database_name:
+        raise ImproperlyConfigured(
+            "POSTGRES_TEST_DB must differ from the database configured by "
+            "DATABASE_URL."
+        )
+
+    environment_connect_timeout = os.getenv(
+        "POSTGRES_CONNECT_TIMEOUT",
+        "",
+    ).strip()
+    if environment_connect_timeout:
+        postgres_options["connect_timeout"] = _parse_postgres_connect_timeout(
+            environment_connect_timeout,
+            "POSTGRES_CONNECT_TIMEOUT",
+        )
+    else:
+        postgres_options["connect_timeout"] = _parse_postgres_connect_timeout(
+            postgres_options.get(
+                "connect_timeout",
+                POSTGRES_CONNECT_TIMEOUT_DEFAULT,
+            ),
+            "DATABASE_URL connect_timeout",
+        )
+
+    postgres_sslmode = (
+        os.getenv("POSTGRES_SSLMODE", "").strip().lower()
+        or str(postgres_options.get("sslmode", "")).strip().lower()
+    )
+    if not postgres_sslmode and not is_local_postgres_host:
+        postgres_sslmode = "verify-full"
+    if (
+        not DEBUG
+        and not is_local_postgres_host
+        and postgres_sslmode != "verify-full"
+    ):
+        raise ImproperlyConfigured(
+            "Remote PostgreSQL connections require sslmode=verify-full "
+            "in DATABASE_URL when DJANGO_DEBUG=False."
+        )
+    if postgres_sslmode:
+        postgres_options["sslmode"] = postgres_sslmode
+    postgres_sslrootcert = os.getenv("POSTGRES_SSLROOTCERT", "").strip()
+    if postgres_sslrootcert:
+        postgres_options["sslrootcert"] = postgres_sslrootcert
+
+    url_database["TEST"] = {"NAME": postgres_test_database_name}
+    DATABASES = {"default": url_database}
+
+elif DATABASE_ENGINE == "postgresql":
     postgres_database_name = os.getenv("POSTGRES_DB", "curator_forum")
     postgres_test_database_name = os.getenv(
         "POSTGRES_TEST_DB",
@@ -157,11 +352,10 @@ if DATABASE_ENGINE == "postgresql":
         )
 
     postgres_host = os.getenv("POSTGRES_HOST", "127.0.0.1").strip()
-    is_local_postgres_host = postgres_host.lower() in {
-        "localhost",
-        "127.0.0.1",
-        "::1",
-    }
+    is_local_postgres_host = _is_local_postgres_target(
+        postgres_host,
+        {},
+    )
     postgres_sslmode = os.getenv("POSTGRES_SSLMODE", "").strip().lower()
     if not postgres_sslmode and not is_local_postgres_host:
         postgres_sslmode = "verify-full"
@@ -176,7 +370,18 @@ if DATABASE_ENGINE == "postgresql":
             "when DJANGO_DEBUG=False."
         )
 
-    postgres_options = {}
+    raw_connect_timeout = os.getenv(
+        "POSTGRES_CONNECT_TIMEOUT",
+        str(POSTGRES_CONNECT_TIMEOUT_DEFAULT),
+    ).strip()
+    if not raw_connect_timeout:
+        raw_connect_timeout = str(POSTGRES_CONNECT_TIMEOUT_DEFAULT)
+    postgres_options = {
+        "connect_timeout": _parse_postgres_connect_timeout(
+            raw_connect_timeout,
+            "POSTGRES_CONNECT_TIMEOUT",
+        )
+    }
     if postgres_sslmode:
         postgres_options["sslmode"] = postgres_sslmode
     postgres_sslrootcert = os.getenv("POSTGRES_SSLROOTCERT", "").strip()
@@ -259,8 +464,21 @@ USE_TZ = True
 # Static files (CSS, JavaScript, Images)
 # https://docs.djangoproject.com/en/5.2/howto/static-files/
 
-STATIC_URL = "static/"
+STATIC_URL = "/static/"
 STATICFILES_DIRS = [BASE_DIR / "static"]
+STATIC_ROOT = BASE_DIR / "staticfiles"
+STORAGES = {
+    "default": {
+        "BACKEND": "django.core.files.storage.FileSystemStorage",
+    },
+    "staticfiles": {
+        "BACKEND": (
+            "django.contrib.staticfiles.storage.StaticFilesStorage"
+            if DEBUG
+            else "whitenoise.storage.CompressedManifestStaticFilesStorage"
+        ),
+    },
+}
 
 # Default primary key field type
 # https://docs.djangoproject.com/en/5.2/ref/settings/#default-auto-field

@@ -1478,7 +1478,11 @@ class CorCleanupMigrationTests(TransactionTestCase):
             migrate_from_targets = [
                 target
                 for target in current_targets
-                if target[0] not in ("servers", "announcements")
+                if target[0] not in (
+                    "servers",
+                    "announcements",
+                    "notifications",
+                )
             ]
             migrate_from_targets.append(migrate_from)
             executor.migrate(migrate_from_targets)
@@ -1525,7 +1529,13 @@ class CorCleanupMigrationTests(TransactionTestCase):
                     cases.append((model.__name__, row.pk, status, file_key))
 
             migrate_to_targets = [
-                target for target in current_targets if target[0] not in ("servers", "announcements")
+                target
+                for target in current_targets
+                if target[0] not in (
+                    "servers",
+                    "announcements",
+                    "notifications",
+                )
             ]
             migrate_to_targets.append(migrate_to)
             MigrationExecutor(connection).migrate(migrate_to_targets)

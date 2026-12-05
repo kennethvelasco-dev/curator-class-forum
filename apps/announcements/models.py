@@ -27,6 +27,19 @@ class ClassStatus(models.TextChoices):
     RESCHEDULED = "rescheduled", "Rescheduled"
 
 
+CALENDAR_TAGS = frozenset(
+    {
+        AnnouncementTag.CLASS_STATUS,
+        AnnouncementTag.ASSIGNMENT,
+        AnnouncementTag.QUIZ,
+        AnnouncementTag.EXAM,
+        AnnouncementTag.ACTIVITY,
+        AnnouncementTag.DEADLINE,
+        AnnouncementTag.EVENT,
+    }
+)
+
+
 class CalendarEventStatus(models.TextChoices):
     SCHEDULED = "scheduled", "Scheduled"
     CANCELLED = "cancelled", "Cancelled"
@@ -45,6 +58,7 @@ class Announcement(models.Model):
     )
     submission_id = models.UUIDField(
         default=uuid.uuid4,
+        null=True,
         unique=True,
         editable=False,
     )
@@ -60,8 +74,8 @@ class Announcement(models.Model):
         blank=True,
         default="",
     )
-    event_date = models.DateField()
-    event_time = models.TimeField()
+    event_date = models.DateField(blank=True, null=True)
+    event_time = models.TimeField(blank=True, null=True)
     location_or_link = models.CharField(
         max_length=500,
         blank=True,
@@ -100,30 +114,65 @@ class Announcement(models.Model):
                 ),
                 name="announcements_class_status_matches_tag",
             ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(event_date__isnull=True, event_time__isnull=True)
+                    | models.Q(event_date__isnull=False, event_time__isnull=False)
+                ),
+                name="ann_event_date_time_paired",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(
+                        tag__in=CALENDAR_TAGS,
+                        event_date__isnull=False,
+                        event_time__isnull=False,
+                    )
+                    | models.Q(
+                        tag__in=(
+                            AnnouncementTag.LEARNING_MATERIAL,
+                            AnnouncementTag.GENERAL,
+                        )
+                    )
+                ),
+                name="ann_dated_tag_schedule_required",
+            ),
         ]
 
     def clean(self):
         super().clean()
 
+        errors = {}
         if self.subject_channel_id:
             if self.subject_channel.channel_type != ChannelType.SUBJECT:
-                raise ValidationError({
-                    "subject_channel": (
-                        "Announcements must be associated with a subject channel."
-                    )
-                })
+                errors["subject_channel"] = (
+                    "Announcements must be associated with a subject channel."
+                )
 
         if self.tag == AnnouncementTag.CLASS_STATUS and not self.class_status:
-            raise ValidationError({
-                "class_status": "Select a class status."
-            })
+            errors["class_status"] = "Select a class status."
+        elif self.tag != AnnouncementTag.CLASS_STATUS and self.class_status:
+            errors["class_status"] = (
+                "Class status can only be selected for Class Status announcements."
+            )
 
-        if self.tag != AnnouncementTag.CLASS_STATUS and self.class_status:
-            raise ValidationError({
-                "class_status": (
-                    "Class status can only be selected for Class Status announcements."
+        if self.tag in CALENDAR_TAGS:
+            if self.event_date is None:
+                errors["event_date"] = "An announcement date is required."
+            if self.event_time is None:
+                errors["event_time"] = "An announcement time is required."
+        elif (self.event_date is None) != (self.event_time is None):
+            if self.event_date is None:
+                errors["event_date"] = (
+                    "Provide a date and time together, or leave both blank."
                 )
-            })
+            else:
+                errors["event_time"] = (
+                    "Provide a date and time together, or leave both blank."
+                )
+
+        if errors:
+            raise ValidationError(errors)
 
     def __str__(self):
         return self.title

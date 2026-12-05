@@ -2,17 +2,18 @@
 
 from django.contrib import messages
 from django.core.exceptions import ValidationError
-from django.db import transaction
+from django.db import router, transaction
 from django.http import Http404
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_GET, require_http_methods
 
 from apps.accounts.decorators import verified_required
-from apps.announcements.calendar import sync_calendar_event
 from apps.announcements.forms import AnnouncementForm
 from apps.announcements.models import Announcement
 from apps.announcements.pagination import paginate_announcement_feed
+from apps.announcements.signals import announcement_calendar_sync_requested
+from apps.notifications.services import notify_announcement_published
 from apps.announcements.services import (
     StaleAnnouncementEdit,
     edit_announcement as edit_announcement_service,
@@ -55,14 +56,17 @@ def create_announcement(request, server_id):
 
         if form.is_valid():
             try:
-                with transaction.atomic():
+                using = router.db_for_write(Announcement)
+                with transaction.atomic(using=using):
                     server = lock_announcement_publishing_access(
                         request.user,
                         server_id,
+                        using=using,
                     )
 
                     channel = (
-                        Channel.objects.select_for_update()
+                        Channel.objects.using(using)
+                        .select_for_update()
                         .filter(
                             pk=form.cleaned_data["subject_channel"].pk,
                             server=server,
@@ -76,9 +80,11 @@ def create_announcement(request, server_id):
                     submission_id = form.cleaned_data["submission_id"]
                     created = False
 
-                    existing = Announcement.objects.filter(
-                        submission_id=submission_id,
-                    ).first()
+                    existing = (
+                        Announcement.objects.using(using)
+                        .filter(submission_id=submission_id)
+                        .first()
+                    )
 
                     if existing is not None:
                         if (
@@ -91,7 +97,11 @@ def create_announcement(request, server_id):
                                 "Please reload the form and try again.",
                             )
                         else:
-                            sync_calendar_event(announcement=existing)
+                            announcement_calendar_sync_requested.send(
+                                sender=Announcement,
+                                announcement=existing,
+                                using=using,
+                            )
                     else:
                         announcement = form.save(commit=False)
                         announcement.subject_channel = channel
@@ -100,7 +110,7 @@ def create_announcement(request, server_id):
                         announcement.full_clean()
 
                         announcement, created = (
-                            Announcement.objects.get_or_create(
+                            Announcement.objects.using(using).get_or_create(
                                 submission_id=submission_id,
                                 defaults={
                                     "subject_channel": channel,
@@ -128,7 +138,13 @@ def create_announcement(request, server_id):
                                 "Please reload the form and try again.",
                             )
                         else:
-                            sync_calendar_event(announcement=announcement)
+                            announcement_calendar_sync_requested.send(
+                                sender=Announcement,
+                                announcement=announcement,
+                                using=using,
+                            )
+                            if created:
+                                notify_announcement_published(announcement)
 
             except ValidationError as exc:
                 for field, errors in exc.message_dict.items():
@@ -140,21 +156,6 @@ def create_announcement(request, server_id):
                             form.add_error(None, error)
             else:
                 if not form.errors:
-                    if created:
-                        published = announcement
-
-                        def _notify_published():
-                            from core.sprint4_integrations import (
-                                dispatch_in_app_event,
-                            )
-
-                            dispatch_in_app_event(
-                                event_name="announcement.published",
-                                source_object=published,
-                                actor=request.user,
-                            )
-
-                        transaction.on_commit(_notify_published, robust=True)
                     messages.success(
                         request,
                         "Announcement published successfully.",
@@ -245,22 +246,6 @@ def edit_announcement(request, server_id, announcement_id):
         )
 
     if changed:
-        refreshed = (
-            Announcement.objects.select_related("subject_channel")
-            .filter(pk=announcement.pk)
-            .first()
-        )
-        if refreshed is not None:
-            from core.sprint4_integrations import dispatch_in_app_event
-
-            def _notify_edited():
-                dispatch_in_app_event(
-                    event_name="announcement.edited",
-                    source_object=refreshed,
-                    actor=request.user,
-                )
-
-            transaction.on_commit(_notify_edited, robust=True)
         messages.success(request, "Announcement updated successfully.")
     else:
         messages.info(request, "No changes were made.")

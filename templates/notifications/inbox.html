@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+
+{% block title %}Notifications | Curator{% endblock %}
+
+{% block content %}
+<section class="account-page">
+    <article class="account-card">
+        <h1>Notifications</h1>
+        {% for message in messages %}
+            <p class="notification-status" role="status">{{ message }}</p>
+        {% endfor %}
+        <ul class="notification-list">
+            {% for item in notification_items %}
+                <li class="notification-history-entry{% if not item.notification.is_read %} notification-history-entry--unread{% endif %}">
+                    <p>{{ item.message }}</p>
+                    <time datetime="{{ item.timestamp_iso }}">{{ item.timestamp }}</time>
+                    {% if item.notification.is_read %}
+                        <p class="notification-entry-state">Read</p>
+                    {% else %}
+                        <p class="notification-entry-state">Unread</p>
+                    {% endif %}
+                    {% if item.target_url %}
+                    <form method="post" action="{{ item.open_url }}">
+                        {% csrf_token %}
+                        <button type="submit">Open notification</button>
+                    </form>
+                    {% endif %}
+                    {% if not item.notification.is_read %}
+                    <form method="post" action="{{ item.mark_read_url }}">
+                        {% csrf_token %}
+                        <button type="submit">Mark as read</button>
+                    </form>
+                    {% endif %}
+                </li>
+            {% empty %}
+                <li>No notifications yet.</li>
+            {% endfor %}
+        </ul>
+        <nav aria-label="Notification pages">
+            {% if notification_page.has_previous %}
+                <a href="?page={{ notification_page.previous_page_number }}">Newer notifications</a>
+            {% endif %}
+            {% if notification_page.has_next %}
+                <a href="?page={{ notification_page.next_page_number }}">Older notifications</a>
+            {% endif %}
+        </nav>
+    </article>
+</section>
+{% endblock %}

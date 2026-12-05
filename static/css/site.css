@@ -34,8 +34,14 @@ body {
     color: #a6b8ad;
 }
 
-.account-nav {
+.header-links {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
     margin-left: auto;
+}
+
+.account-nav {
     color: #8bc9a6;
     font-weight: 650;
     text-decoration: none;
@@ -45,166 +51,159 @@ body {
     text-decoration: underline;
 }
 
-.notification-menu {
+.notification-center {
     position: relative;
-    margin-left: auto;
 }
 
-.notification-menu summary {
-    min-width: 2.75rem;
-    min-height: 2.75rem;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    gap: 0.25rem;
+.notification-toggle {
+    position: relative;
+    display: inline-grid;
+    width: 2.75rem;
+    height: 2.75rem;
+    place-items: center;
     border: 1px solid #40594c;
-    border-radius: 999px;
-    color: #98d7b5;
+    border-radius: 50%;
+    background: #14221d;
+    color: #e8efe9;
     cursor: pointer;
-    list-style: none;
 }
 
-.notification-menu summary::-webkit-details-marker {
-    display: none;
+.notification-toggle:hover {
+    background: #1b2c25;
+}
+
+.notification-toggle:focus-visible,
+.notification-entry-button:focus-visible {
+    outline: 3px solid #98d7b5;
+    outline-offset: 3px;
+}
+
+.notification-toggle svg {
+    width: 1.25rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-width: 1.7;
 }
 
 .notification-badge {
+    position: absolute;
+    top: -0.35rem;
+    right: -0.45rem;
     min-width: 1.25rem;
-    height: 1.25rem;
-    display: inline-grid;
-    place-items: center;
+    padding: 0.1rem 0.3rem;
+    border: 1px solid #0f1713;
     border-radius: 999px;
-    background: #69b68b;
-    color: #102016;
-    font-size: 0.75rem;
-    font-weight: 800;
+    background: #a6e3bc;
+    color: #14221d;
+    font-size: 0.7rem;
+    font-weight: 750;
+    line-height: 1.2;
+    text-align: center;
 }
 
 .notification-dropdown {
     position: absolute;
+    z-index: 20;
+    top: calc(100% + 0.65rem);
     right: 0;
-    top: calc(100% + 0.75rem);
-    width: min(23rem, calc(100vw - 2rem));
-    z-index: 30;
+    width: min(24rem, calc(100vw - 2rem));
+    max-height: min(34rem, 75vh);
+    overflow-y: auto;
+    padding: 1rem;
     border: 1px solid #40594c;
     border-radius: 0.65rem;
     background: #14221d;
-    box-shadow: 0 1rem 3rem #0008;
+    box-shadow: 0 1rem 2.5rem #0008;
 }
 
-.notification-dropdown-header {
-    display: flex;
-    justify-content: space-between;
-    padding: 0.85rem 1rem;
-    border-bottom: 1px solid #40594c;
-}
-
-.notification-dropdown-header a {
-    color: #98d7b5;
-}
-
-.notification-dropdown form {
-    margin: 0;
-}
-
-.notification-dropdown-item {
-    width: 100%;
-    display: grid;
-    gap: 0.25rem;
-    padding: 0.85rem 1rem;
-    border: 0;
-    border-bottom: 1px solid #293b31;
-    background: transparent;
-    color: #e8efe9;
-    text-align: left;
-    cursor: pointer;
-    font: inherit;
-}
-
-.notification-dropdown-item.is-unread {
-    border-left: 3px solid #69b68b;
-    background: #1b2c25;
-}
-
-.notification-dropdown-item span,
-.notification-dropdown-item time {
-    color: #b4c6bb;
-    font-size: 0.85rem;
-}
-
-.notification-page {
-    max-width: 920px;
-}
-
-.notification-list {
-    display: grid;
-    gap: 0.75rem;
-    margin-top: 1.5rem;
-}
-
-.notification-item {
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 1rem;
-    padding: 1rem;
-    border: 1px solid #40594c;
-    border-radius: 0.55rem;
-}
-
-.notification-item.is-unread {
-    border-left: 4px solid #69b68b;
-    background: #1b2c25;
-}
-
-.notification-item h2 {
-    margin: 0;
+.notification-dropdown h2 {
+    margin: 0 0 0.75rem;
     font-size: 1.05rem;
 }
 
-.notification-item p,
-.notification-item time {
-    color: #c2d0c8;
+.notification-menu-list,
+.notification-list {
+    display: grid;
+    gap: 0.75rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
 }
 
-.notification-open {
-    margin-top: 0;
+.notification-entry,
+.notification-history-entry {
+    padding: 0.75rem;
+    border: 1px solid #40594c;
+    border-radius: 0.45rem;
+    background: #1b2c25;
+}
+
+.notification-entry--unread,
+.notification-history-entry--unread {
+    border-left: 0.25rem solid #a6e3bc;
+}
+
+.notification-entry form {
+    margin: 0;
+}
+
+.notification-entry-button {
+    display: grid;
+    width: 100%;
+    gap: 0.45rem;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+}
+
+.notification-entry time,
+.notification-history-entry time {
+    color: #c2d0c8;
+    font-size: 0.82rem;
+}
+
+.notification-entry-state {
+    margin: 0.35rem 0 0;
+    color: #c2d0c8;
+    font-size: 0.8rem;
+    font-weight: 650;
+}
+
+.notification-entry-unavailable,
+.notification-menu-empty {
+    margin: 0;
+    color: #c2d0c8;
+    line-height: 1.5;
+}
+
+.notification-history-link {
+    display: inline-block;
+    margin-top: 0.9rem;
+    color: #98d7b5;
+}
+
+.notification-status {
+    padding: 0.75rem;
+    border: 1px solid #60766a;
+    border-radius: 0.4rem;
+    background: #1b2c25;
+}
+
+.visually-hidden {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
     white-space: nowrap;
-}
-
-.notification-empty {
-    color: #c2d0c8;
-    padding: 1rem;
-}
-
-.pagination {
-    display: flex;
-    gap: 1rem;
-    justify-content: center;
-    margin-top: 1.5rem;
-}
-
-@media (max-width: 540px) {
-    .site-header {
-        flex-wrap: wrap;
-    }
-
-    .notification-dropdown {
-        position: fixed;
-        left: 1rem;
-        right: 1rem;
-        top: 5.25rem;
-        width: auto;
-    }
-
-    .notification-item {
-        align-items: stretch;
-        flex-direction: column;
-    }
-
-    .notification-open {
-        width: 100%;
-    }
+    clip-path: inset(50%);
 }
 
 a:focus-visible {
@@ -765,6 +764,20 @@ h1 {
 }
 
 @media (max-width: 540px) {
+    .site-header {
+        flex-wrap: wrap;
+        align-items: center;
+        padding: 1rem;
+    }
+
+    .header-links {
+        gap: 0.5rem;
+    }
+
+    .notification-dropdown {
+        right: 0;
+    }
+
     .subject-header {
         padding: 1.25rem;
     }

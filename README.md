@@ -71,13 +71,28 @@ configured test database, so its PostgreSQL role must have `CREATEDB`.
   `/servers/admin/server-requests/<request-id>/decision/`
 - `/channels/<server_id>/calendar/` — read-only month/week calendar for
   announcements in the viewer's accessible subject channels
+- `/notifications/` — recipient-scoped in-app notification inbox for verified
+  users; read-state changes use POST requests
 - `/servers/`, `/channels/`, `/discussions/`, `/announcements/`, and
-  `/moderation/` — mounted app namespaces; not all endpoints are implemented
+  `/moderation/` — mounted app namespaces with partially implemented
+  workflows
 - `/admin/` — Django administration
 
 The server-request route is available to verified users. Other server
-workflows, channel, discussion, announcement, and moderation routes are not
-implemented yet.
+workflows, channel, discussion, announcement, and moderation workflows are
+still under development.
+
+## Migration rollback note
+
+Announcement migration `0004_alter_announcement_event_date_and_more` allows
+General and Learning Material announcements to have no schedule. Its reverse
+migration conservatively stops before changing the schema if any announcement
+has a null `event_date` or `event_time`; some databases migrated with the
+earlier version of `0002` have a pre-`0004` schema that requires both values.
+Before rolling back, back up the database and resolve each incompatible record
+through an approved data migration or product-approved disposition. Do not
+assign invented dates or times. Retry the rollback only after every remaining
+announcement has both schedule values; otherwise leave the migration applied.
 
 ## Database schema
 
@@ -110,6 +125,8 @@ private value and set `DJANGO_DEBUG=False` outside local development.
 | `POSTGRES_PASSWORD` | Empty | PostgreSQL password; keep private and out of Git |
 | `POSTGRES_HOST` | `127.0.0.1` | PostgreSQL server host |
 | `POSTGRES_PORT` | `5432` | PostgreSQL server port |
+| `POSTGRES_CONNECT_TIMEOUT` | `10` seconds | PostgreSQL connect timeout for either configuration path; integer range `1..60`, overrides the URL query value |
+| `DATABASE_URL` | Unset | PostgreSQL connection URL; when set, overrides `DATABASE_ENGINE` and the individual `POSTGRES_*` connection values |
 | `POSTGRES_TEST_DB` | `curator_forum_test` | Test database name used by `config.settings`; do not use that module for tests against a remote host |
 | `POSTGRES_SSLMODE` | `verify-full` for remote hosts; unset for loopback | Explicit PostgreSQL TLS mode; production remote hosts require `verify-full` |
 | `POSTGRES_SSLROOTCERT` | Unset | Optional path to the CA certificate used by psycopg |
@@ -124,11 +141,25 @@ PostgreSQL server. To use PostgreSQL, explicitly set
 `DATABASE_ENGINE=postgresql` and configure `POSTGRES_DB`, `POSTGRES_USER`,
 `POSTGRES_PASSWORD`, `POSTGRES_HOST`, and `POSTGRES_PORT`. Configure
 `POSTGRES_TEST_DB` to a different database name for the default settings.
+For managed PostgreSQL, set `DATABASE_URL` to a `postgresql://` or
+`postgres://` URL. URL-encode special characters in its username and password.
+`DATABASE_URL` takes precedence over the individual connection settings;
+`POSTGRES_SSLMODE` and `POSTGRES_SSLROOTCERT`, when explicitly set, override
+the corresponding URL query options. Remote production connections require
+`sslmode=verify-full`. PostgreSQL connections use a finite 10-second timeout
+by default; `POSTGRES_CONNECT_TIMEOUT` overrides the URL query value, and a
+URL `connect_timeout` is used when that variable is unset. Both accept integer
+values from 1 to 60 seconds. For a persistent Render Django
+service using Supabase PostgreSQL, prefer the Supabase Session Pooler and
+confirm that its endpoint is reachable from Render before deployment; do not
+assume transaction pooling.
 Automated tests must instead use
 `--settings=config.settings_test`, which reads only the required
-`TEST_POSTGRES_*` connection values and only permits a loopback host. Each
-test run may create and destroy its dedicated local test database, so separate
-runs must not use the same test database concurrently.
+`TEST_POSTGRES_*` connection values and permits only an unambiguous loopback
+destination. Host overrides, libpq service routing, and remote routing
+environment variables are rejected. Each test run may create and destroy its
+dedicated local test database, so separate runs must not use the same test
+database concurrently.
 
 `config.settings` registers a loopback-only test runner
 (`config.runners.LoopbackOnlyDiscoverRunner`). When tests are launched with the

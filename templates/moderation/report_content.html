@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+
+{% block title %}Report content | Curator{% endblock %}
+
+{% block content %}
+<section class="subject-page">
+    <p class="eyebrow">{{ server.name }}</p>
+    <h1>Report content</h1>
+    <p>Select the reason that best describes the concern. Reports are visible to authorized moderators.</p>
+    <form method="post" class="account-form">
+        {% csrf_token %}
+        {% for error in form.non_field_errors %}
+        <p class="form-error">{{ error }}</p>
+        {% endfor %}
+        {% for hidden in form.hidden_fields %}{{ hidden }}{% endfor %}
+        <div class="form-field">
+            {{ form.reason.label_tag }}
+            {{ form.reason }}
+            {% for error in form.reason.errors %}<p class="form-error">{{ error }}</p>{% endfor %}
+        </div>
+        <button type="submit" class="button">Submit report</button>
+    </form>
+</section>
+{% endblock %}

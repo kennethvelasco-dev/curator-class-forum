@@ -46,15 +46,30 @@ Overriding `.url()` in Django (`SupabaseCorStorage.url()` raises `ValueError`) p
 - `SUPABASE_S3_MAX_ATTEMPTS=2` (allowed `1..3` total attempts via `botocore` `standard` retry mode)
 - `SUPABASE_S3_DOWNLOAD_ATTEMPTS=1` (allowed `1..3` `s3transfer` stream attempts)
 
-### Worst-case duration per operation (default bounds)
+### Planning estimates per operation (default settings)
 
-Each S3 API call with `connect_timeout=3`, `read_timeout=5`, and `total_max_attempts=2` has a worst-case bound of roughly `2 * (3 + 5) + 1 = 17s` (including up to 1s `botocore` exponential backoff on throttling).
+For planning only, two attempts with `connect_timeout=3`, `read_timeout=5`,
+and roughly one second of retry backoff suggest about 17 seconds per S3 API
+call. This is not a guaranteed wall-clock bound: socket timeouts apply to
+individual network operations, not the complete upload/download, and DNS,
+TLS, SDK overhead, retry behavior, slow transfers, application work, and
+cleanup can add time.
 
-- **Upload (`save_cor`):** `head_object` (key check) + `head_object` (internal `Storage.save()` check) + `put_object` (single-part, since max CoR is 6 MiB < 8 MiB multipart threshold) = 3 S3 calls (up to ~51s if every call hangs to timeout, plus optional compensation).
-- **Download (`read_cor_to_spool`):** `head_object` (`S3File.__init__`) + `get_object` (`download_fileobj` with `num_download_attempts=1`) = 2 S3 calls (up to ~34s if both hang).
-- **Deletion (`delete_cor`):** `head_object` + `delete_object` + `head_object` = 3 S3 calls (up to ~51s if every call hangs).
+- **Upload (`save_cor`):** up to three S3 calls in the normal path: the pinned-key check, the `Storage.save()` existence check, and `put_object` (single-part because the 6 MiB maximum is below the 8 MiB multipart threshold). A failed upload may also trigger compensating deletion.
+- **Download (`read_cor_to_spool`):** `head_object` (`S3File.__init__`) and `get_object` (`download_fileobj`, with `num_download_attempts=1`).
+- **Deletion (`delete_cor`):** `head_object`, `delete_object`, and a final `head_object` to verify absence.
 
-**Worker timeout status: UNVERIFIED.** No Render, Procfile, or Gunicorn worker timeout configuration exists in this repository. Before enabling `supabase_s3` in production, verify the host web worker timeout (for example, Gunicorn's default `30s` vs an explicit `--timeout`) and adjust either the worker timeout or the `SUPABASE_S3_*` timeout environment variables so worst-case request time remains safely below the worker timeout.
+Render starts Gunicorn with `--timeout 150`. A failed upload followed by
+compensating deletion could involve up to three upload calls plus three cleanup
+calls; multiplying the planning estimate gives roughly 102 seconds before
+application and transport overhead. This estimate does not prove that the path
+will finish within 150 seconds or within Render's upstream HTTP request limit.
+Gunicorn's worker timeout is not an end-to-end request deadline. Before
+production use, verify Render's actual upstream request timeout for the chosen
+service/plan and exercise the slow upload-failure-and-cleanup path against
+staging. If the upstream limit is shorter than observed completion time, the
+request can be terminated despite the Gunicorn setting; this synchronous CoR
+workflow has no background-job fallback.
 
 ## 5. Read-Only Legacy-Reference Audit Procedure
 
