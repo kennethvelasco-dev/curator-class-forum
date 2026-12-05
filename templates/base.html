@@ -12,6 +12,110 @@
     <header class="site-header">
         <a class="brand" href="{% url 'core:home' %}">Curator</a>
         <span class="brand-caption">Class Forum</span>
+        {% if user.is_authenticated %}
+            <nav class="header-links">
+                <a class="account-nav" href="{% url 'accounts:dashboard' %}">My account</a>
+                {% if user.is_email_verified %}
+                    <a class="account-nav" href="{% url 'notifications:inbox' %}">Notifications</a>
+                    <div
+                        class="notification-center"
+                        data-notification-center
+                        data-summary-url="{% url 'notifications:summary' %}"
+                    >
+                        <button
+                            class="notification-toggle"
+                            type="button"
+                            aria-label="Notifications{% if notification_center.unread_count %}, {{ notification_center.unread_count }} unread{% endif %}"
+                            aria-expanded="false"
+                            aria-controls="notification-dropdown"
+                            data-notification-toggle
+                        >
+                            <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                                <path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" />
+                            </svg>
+                            <span
+                                class="notification-badge"
+                                data-notification-badge
+                                {% if not notification_center.unread_count %}hidden{% endif %}
+                            >{% if notification_center.unread_count > 99 %}99+{% else %}{{ notification_center.unread_count }}{% endif %}</span>
+                        </button>
+                        <span
+                            class="visually-hidden"
+                            aria-live="polite"
+                            data-notification-count-label
+                        >{% if notification_center.unread_count %}{{ notification_center.unread_count }} unread notification{% if notification_center.unread_count != 1 %}s{% endif %}{% else %}No unread notifications{% endif %}</span>
+                        <section
+                            class="notification-dropdown"
+                            id="notification-dropdown"
+                            aria-label="Recent notifications"
+                            hidden
+                            data-notification-dropdown
+                        >
+                            <h2>Recent notifications</h2>
+                            <ul class="notification-menu-list" data-notification-menu>
+                                {% for item in notification_center.items %}
+                                    <li class="notification-entry{% if not item.notification.is_read %} notification-entry--unread{% endif %}">
+                                        {% if item.target_url %}
+                                            <form method="post" action="{{ item.open_url }}">
+                                                {% csrf_token %}
+                                                <button class="notification-entry-button" type="submit" data-notification-action>
+                                                    <span>{{ item.message }}</span>
+                                                    <time datetime="{{ item.timestamp_iso }}">{{ item.timestamp }}</time>
+                                                    <span class="notification-entry-state">{% if item.notification.is_read %}Read{% else %}Unread{% endif %}</span>
+                                                </button>
+                                            </form>
+                                        {% else %}
+                                            <p class="notification-entry-unavailable">{{ item.message }}</p>
+                                            <span class="notification-entry-state">Unavailable</span>
+                                            {% if not item.notification.is_read %}
+                                                <form method="post" action="{{ item.mark_read_url }}">
+                                                    {% csrf_token %}
+                                                    <button class="notification-entry-button" type="submit" data-notification-action>
+                                                        Mark as read
+                                                    </button>
+                                                </form>
+                                            {% endif %}
+                                        {% endif %}
+                                    </li>
+                                {% empty %}
+                                    <li class="notification-menu-empty">No notifications yet.</li>
+                                {% endfor %}
+                            </ul>
+                            <a class="notification-history-link" href="{% url 'notifications:inbox' %}">View all notifications</a>
+                        </section>
+                        <template data-notification-entry-template>
+                            <li class="notification-entry">
+                                <form method="post">
+                                    {% csrf_token %}
+                                    <button class="notification-entry-button" type="submit" data-notification-action>
+                                        <span data-notification-message></span>
+                                        <time data-notification-time></time>
+                                        <span class="notification-entry-state" data-notification-state></span>
+                                    </button>
+                                </form>
+                            </li>
+                        </template>
+                        <template data-notification-unavailable-template>
+                            <li class="notification-entry">
+                                <p class="notification-entry-unavailable" data-notification-message></p>
+                                <span class="notification-entry-state">Unavailable</span>
+                                <form method="post">
+                                    {% csrf_token %}
+                                    <button class="notification-entry-button" type="submit" data-notification-action></button>
+                                </form>
+                            </li>
+                        </template>
+                        <template data-notification-empty-template>
+                            <li class="notification-menu-empty">No notifications yet.</li>
+                        </template>
+                        <p class="visually-hidden" aria-live="polite" data-notification-error></p>
+                    </div>
+                {% endif %}
+            </nav>
+        {% else %}
+            <a class="account-nav" href="{% url 'accounts:login' %}">Sign in</a>
+            <a class="account-nav" href="{% url 'accounts:register' %}">Create account</a>
+        {% endif %}
     </header>
     <main>
         {% block content %}{% endblock %}

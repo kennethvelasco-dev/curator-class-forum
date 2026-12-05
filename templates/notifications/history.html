@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+
+{% block title %}Notifications — Curator{% endblock %}
+
+{% block content %}
+<section class="account-page notification-page">
+    <div class="account-card">
+        <p class="eyebrow">Notification center</p>
+        <h1>Notifications</h1>
+        {% if unread_count %}
+            <p class="account-intro">{{ unread_count }} unread notification{% if unread_count != 1 %}s{% endif %}</p>
+        {% endif %}
+
+        {% if notifications %}
+            <div class="notification-list">
+                {% for notification in notifications %}
+                    <article class="notification-item{% if not notification.is_read %} is-unread{% endif %}">
+                        <div>
+                            <h2>{{ notification.title }}</h2>
+                            <p>{{ notification.message }}</p>
+                            <time datetime="{{ notification.created_at|date:'c' }}">{{ notification.created_at }}</time>
+                        </div>
+                        <form method="post" action="{% url 'notifications:mark_read' notification.pk %}">
+                            {% csrf_token %}
+                            <button class="button notification-open" type="submit">
+                                {% if notification.is_read %}Open{% else %}Mark read &amp; open{% endif %}
+                            </button>
+                        </form>
+                    </article>
+                {% endfor %}
+            </div>
+
+            {% if notifications.has_other_pages %}
+                <nav class="pagination" aria-label="Notification pages">
+                    {% if notifications.has_previous %}
+                        <a href="?page={{ notifications.previous_page_number }}">Previous</a>
+                    {% endif %}
+                    <span>Page {{ notifications.number }} of {{ notifications.paginator.num_pages }}</span>
+                    {% if notifications.has_next %}
+                        <a href="?page={{ notifications.next_page_number }}">Next</a>
+                    {% endif %}
+                </nav>
+            {% endif %}
+        {% else %}
+            <p class="notification-empty">You have no notifications yet.</p>
+        {% endif %}
+    </div>
+</section>
+{% endblock %}

@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+
+{% block title %}Calendar | {{ server.name }} | Curator{% endblock %}
+
+{% block content %}
+<section class="subject-page calendar-page">
+    <header class="subject-header">
+        <p class="eyebrow">{{ server.name }}</p>
+        <h1>Class Calendar</h1>
+        <p class="account-intro">Read-only schedule from class announcements.</p>
+        <p><a href="{% url 'announcements:feed' server.pk %}">Back to Announcements</a></p>
+        <p><a href="{{ calendar_index_url }}">Choose another class calendar</a></p>
+    </header>
+
+    <nav class="calendar-navigation" aria-label="Calendar navigation">
+        <a href="{{ previous_url }}" rel="prev">Previous</a>
+        <h2>{{ period_label }}</h2>
+        <a href="{{ next_url }}" rel="next">Next</a>
+    </nav>
+    <p class="calendar-view-switch">
+        {% if view_type == "month" %}
+            <strong aria-current="page">Month</strong>
+        {% else %}
+            <a href="{{ month_url }}">Month</a>
+        {% endif %}
+        ·
+        {% if view_type == "week" %}
+            <strong aria-current="page">Week</strong>
+        {% else %}
+            <a href="{{ week_url }}">Week</a>
+        {% endif %}
+    </p>
+
+    <div class="calendar-grid{% if view_type == 'week' %} calendar-week{% endif %}">
+        {% if view_type == "month" %}
+            {% for weekday in weekdays %}
+            <div class="calendar-weekday" aria-hidden="true">{{ weekday }}</div>
+            {% endfor %}
+        {% endif %}
+        {% for day in days %}
+        <section class="calendar-day{% if not day.in_current_month and view_type == 'month' %} calendar-day-outside{% endif %}">
+            <h3><time datetime="{{ day.date|date:'Y-m-d' }}">{{ day.date|date:"D, M j" }}</time></h3>
+            {% for event in day.events %}
+            <article class="calendar-event{% if event.status == 'cancelled' %} calendar-event-cancelled{% endif %}">
+                <p class="eyebrow">{{ event.get_status_display }}</p>
+                <h4>{{ event.announcement.title }}</h4>
+                <p>{{ event.announcement.event_time|time:"g:i A" }}</p>
+                {% if event.announcement.location_or_link %}
+                <p>{{ event.announcement.location_or_link }}</p>
+                {% endif %}
+                <p>
+                    <a href="{% url 'channels:subject' server.pk event.announcement.subject_channel.pk %}">
+                        {{ event.announcement.subject_channel.name }}
+                    </a>
+                </p>
+            </article>
+            {% empty %}
+            <p class="calendar-empty-day">No events</p>
+            {% endfor %}
+        </section>
+        {% endfor %}
+    </div>
+</section>
+{% endblock %}

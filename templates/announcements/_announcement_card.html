@@ -1,0 +1,42 @@
+<article class="announcement-card" id="announcement-{{ announcement.pk }}">
+    <p class="eyebrow">
+        {{ announcement.get_tag_display }}{% if announcement.is_edited %} (Edited){% endif %}
+    </p>
+
+    <h3>{{ announcement.title }}</h3>
+    <div>{{ announcement.body|linebreaks }}</div>
+
+    <p><strong>Posted by:</strong> {{ announcement.author.full_name }}</p>
+    <p class="announcement-timestamp">
+        <strong>Posted:</strong>
+        <time datetime="{{ announcement.created_at|date:'c' }}">
+            {{ announcement.created_at|date:"M j, Y, g:i A" }}
+        </time>
+    </p>
+
+    <p>
+        <strong>Date:</strong> {{ announcement.event_date|date:"M j, Y" }}
+    </p>
+    <p>
+        <strong>Time:</strong> {{ announcement.event_time|time:"g:i A" }}
+    </p>
+    {% if announcement.class_status %}
+    <p>
+        <strong>Class Status:</strong>
+        {{ announcement.get_class_status_display }}
+    </p>
+    {% endif %}
+    {% if announcement.location_or_link %}
+    <p>
+        <strong>Location or Link:</strong> {{ announcement.location_or_link }}
+    </p>
+    {% endif %}
+
+    {% if can_manage %}
+    <p class="announcement-actions">
+        <a href="{% url 'announcements:edit' server_id=server.pk announcement_id=announcement.pk %}">
+            Edit
+        </a>
+    </p>
+    {% endif %}
+</article>

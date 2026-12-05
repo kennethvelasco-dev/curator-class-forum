@@ -1,2 +1,8 @@
 Django>=5.2,<5.3
+dj-database-url>=2.3,<3.0
 python-dotenv>=1.0,<2.0
+pypdf>=6.21.4,<7.0
+psycopg[binary]>=3.2,<4.0
+django-storages[s3]==1.14.6
+whitenoise>=6.9,<7.0
+gunicorn>=23,<24
