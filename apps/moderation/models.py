@@ -22,6 +22,9 @@ class AuditAction(models.TextChoices):
     HIDDEN = "hidden", "Content hidden"
     REMOVED = "removed", "Content removed"
     AUTHORSHIP_VIEWED = "authorship_viewed", "Authorship viewed"
+    ACCOUNT_DEACTIVATED = "account_deactivated", "Account deactivated"
+    ACCOUNT_RESTORED = "account_restored", "Account restored"
+    SERVER_DELETED = "server_deleted", "Server deleted"
 
 
 class ContentReport(models.Model):
@@ -138,8 +141,10 @@ class AbuseOfAuthorityReport(models.Model):
 class ModerationAuditLog(models.Model):
     server = models.ForeignKey(
         "servers.Server",
-        on_delete=models.CASCADE,
+        on_delete=models.SET_NULL,
         related_name="moderation_audit_logs",
+        null=True,
+        blank=True,
     )
     actor = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -186,6 +191,17 @@ class ModerationAuditLog(models.Model):
                 condition=(
                     models.Q(thread__isnull=False, reply__isnull=True)
                     | models.Q(thread__isnull=True, reply__isnull=False)
+                    | (
+                        models.Q(
+                            action__in=(
+                                AuditAction.ACCOUNT_DEACTIVATED,
+                                AuditAction.ACCOUNT_RESTORED,
+                                AuditAction.SERVER_DELETED,
+                            ),
+                            thread__isnull=True,
+                            reply__isnull=True,
+                        )
+                    )
                 ),
                 name="moderation_audit_one_target",
             ),
@@ -203,6 +219,19 @@ class ModerationAuditLog(models.Model):
                                 AuditAction.REMOVED,
                             ),
                             report__isnull=False,
+                        )
+                    )
+                    | (
+                        models.Q(
+                            action__in=(
+                                AuditAction.ACCOUNT_DEACTIVATED,
+                                AuditAction.ACCOUNT_RESTORED,
+                                AuditAction.SERVER_DELETED,
+                            ),
+                            thread__isnull=True,
+                            reply__isnull=True,
+                            report__isnull=True,
+                            authority_report__isnull=True,
                         )
                     )
                 ),

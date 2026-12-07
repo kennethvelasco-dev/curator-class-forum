@@ -234,7 +234,7 @@ def record_authorship_view(
     with transaction.atomic(using=db_alias):
         report = (
             ContentReport.objects.using(db_alias)
-            .select_for_update()
+            .select_for_update(of=("self",))
             .select_related("server", "reply__thread__channel")
             .get(pk=report_id)
         )

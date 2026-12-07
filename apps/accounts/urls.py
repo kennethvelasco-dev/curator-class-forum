@@ -33,4 +33,9 @@ urlpatterns = [
         views.complete_registration,
         name="complete_registration",
     ),
+    path(
+        "admin/accounts/",
+        views.admin_account_management,
+        name="admin_account_management",
+    ),
 ]

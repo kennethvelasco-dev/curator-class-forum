@@ -5,22 +5,25 @@ import smtplib
 from datetime import timedelta
 
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.contrib.auth.views import LoginView, LogoutView
 from django.core.mail import send_mail
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import IntegrityError, transaction
 from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils import timezone
 from django.views.decorators.cache import never_cache
-from django.views.decorators.http import require_http_methods
+from django.views.decorators.http import require_http_methods, require_POST
 
-from apps.accounts.decorators import is_platform_admin, verified_required
+from apps.accounts.decorators import admin_required, is_platform_admin, verified_required
 from apps.accounts.forms import (
     EmailAuthenticationForm,
     RegistrationEmailForm,
     RegistrationForm,
 )
 from apps.accounts.models import PendingRegistration, User
+from apps.accounts.services import deactivate_account, restore_account
 from apps.accounts.tokens import (
     consume_email_verification_token_hash,
     email_verification_token_hash,
@@ -479,3 +482,120 @@ def verify_email_form(request, user_id):
     )
     response["Referrer-Policy"] = CLEAN_FORM_REFERRER_POLICY
     return response
+
+
+@never_cache
+@admin_required
+@require_http_methods(["GET", "POST"])
+def admin_account_management(request):
+    """Platform Admin view to deactivate or restore user accounts.
+
+    GET lists all accounts with their active status. POST toggles
+    ``is_active`` for a single target account.
+    """
+    User = get_user_model()
+
+    if request.method == "POST":
+        target_id = request.POST.get("target_user_id")
+        action = request.POST.get("action")
+        reason = request.POST.get("reason", "").strip()
+
+        if not target_id or not action or not reason:
+            return render(
+                request,
+                "accounts/admin_account_management.html",
+                {
+                    "users": list(
+                        User.objects.order_by("email").values(
+                            "pk", "email", "full_name", "is_active", "is_staff"
+                        )
+                    ),
+                    "error": "User, action, and reason are required.",
+                },
+                status=400,
+            )
+
+        try:
+            target_id = int(target_id)
+        except (ValueError, TypeError):
+            return render(
+                request,
+                "accounts/admin_account_management.html",
+                {
+                    "users": list(
+                        User.objects.order_by("email").values(
+                            "pk", "email", "full_name", "is_active", "is_staff"
+                        )
+                    ),
+                    "error": "Invalid user selection.",
+                },
+                status=400,
+            )
+
+        try:
+            if action == "deactivate":
+                deactivate_account(user_id=target_id, actor=request.user, reason=reason)
+                message = "Account deactivated."
+            elif action == "restore":
+                restore_account(user_id=target_id, actor=request.user, reason=reason)
+                message = "Account restored."
+            else:
+                raise ValidationError("Invalid action.")
+        except User.DoesNotExist:
+            return render(
+                request,
+                "accounts/admin_account_management.html",
+                {
+                    "users": list(
+                        User.objects.order_by("email").values(
+                            "pk", "email", "full_name", "is_active", "is_staff"
+                        )
+                    ),
+                    "error": "The selected account no longer exists.",
+                },
+                status=404,
+            )
+        except ValidationError as exc:
+            return render(
+                request,
+                "accounts/admin_account_management.html",
+                {
+                    "users": list(
+                        User.objects.order_by("email").values(
+                            "pk", "email", "full_name", "is_active", "is_staff"
+                        )
+                    ),
+                    "error": str(exc),
+                },
+                status=400,
+            )
+        except PermissionDenied as exc:
+            return render(
+                request,
+                "accounts/admin_account_management.html",
+                {
+                    "users": list(
+                        User.objects.order_by("email").values(
+                            "pk", "email", "full_name", "is_active", "is_staff"
+                        )
+                    ),
+                    "error": str(exc),
+                },
+                status=403,
+            )
+
+        from django.contrib import messages
+
+        messages.success(request, message)
+        return redirect("accounts:admin_account_management")
+
+    users = list(
+        User.objects.order_by("email").values(
+            "pk", "email", "full_name", "is_active", "is_staff"
+        )
+    )
+    return render(
+        request,
+        "accounts/admin_account_management.html",
+        {"users": users},
+    )
