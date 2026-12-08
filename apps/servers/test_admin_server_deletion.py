@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import connection, connections, transaction
+from django.db import OperationalError, connection, connections, transaction
 from django.test import TestCase, TransactionTestCase
 from django.urls import reverse
 
@@ -25,8 +25,12 @@ from apps.servers.models import (
     Server,
     ServerRequest,
 )
-from apps.servers.services.cor_cleanup import CorCleanupOutcome
+from apps.servers.services.cor_cleanup import (
+    CorCleanupOutcome,
+    attempt_cor_cleanup,
+)
 from apps.servers.services.server_deletion import delete_server
+from apps.servers.storage import CorDeletionResult
 
 User = get_user_model()
 
@@ -253,7 +257,9 @@ class AdminServerDeletionTests(TestCase):
         self.assertEqual(join_request.status, RequestStatus.REJECTED)
         self.assertEqual(join_request.reviewed_by, self.admin)
 
-    def test_deletion_persists_cleanup_eligibility_only_for_final_requests(self):
+    def test_deletion_persists_cleanup_eligibility_for_rejected_and_final_requests(
+        self,
+    ):
         final_join = JoinRequest.objects.create(
             user=self.admin,
             server=self.server,
@@ -311,7 +317,7 @@ class AdminServerDeletionTests(TestCase):
         self.assertEqual(pending_join.status, RequestStatus.REJECTED)
         self.assertEqual(
             pending_join.cor_cleanup_status,
-            CorCleanupStatus.NOT_REQUIRED,
+            CorCleanupStatus.PENDING,
         )
         self.assertEqual(
             cleanup_states,
@@ -322,8 +328,67 @@ class AdminServerDeletionTests(TestCase):
                     final_server_request.pk,
                     CorCleanupStatus.PENDING,
                 ),
+                (JoinRequest, pending_join.pk, CorCleanupStatus.PENDING),
             ],
         )
+        self.assertTrue(pending_join.cor_file)
+
+
+class ServerDeletionCorCleanupRetryTests(TransactionTestCase):
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            email="cor-cleanup-admin@example.com",
+            password="TestPassword123",
+            full_name="CoR Cleanup Admin",
+            is_staff=True,
+            is_email_verified=True,
+        )
+        self.server = Server.objects.create(
+            name="CoR Cleanup Server",
+            slug="cor-cleanup-server",
+        )
+        self.request = JoinRequest.objects.create(
+            user=self.admin,
+            server=self.server,
+            student_number="20260013",
+            status=RequestStatus.PENDING,
+            cor_file="fs:44444444444444444444444444444444.pdf",
+        )
+
+    def test_failed_pending_join_cor_cleanup_remains_retryable(self):
+        with patch(
+            "apps.servers.services.cor_cleanup.delete_cor",
+            side_effect=OSError("storage unavailable"),
+        ):
+            delete_server(
+                server_id=self.server.pk,
+                actor=self.admin,
+                reason="Retry CoR cleanup after deletion.",
+            )
+
+        self.request.refresh_from_db()
+        self.assertEqual(self.request.status, RequestStatus.REJECTED)
+        self.assertEqual(
+            self.request.cor_cleanup_status,
+            CorCleanupStatus.PENDING,
+        )
+        self.assertEqual(self.request.cor_cleanup_attempts, 1)
+        self.assertIsNotNone(self.request.cor_file)
+
+        with patch(
+            "apps.servers.services.cor_cleanup.delete_cor",
+            return_value=CorDeletionResult.DELETED,
+        ):
+            outcome = attempt_cor_cleanup(self.request)
+
+        self.request.refresh_from_db()
+        self.assertEqual(outcome, CorCleanupOutcome.DELETED)
+        self.assertEqual(
+            self.request.cor_cleanup_status,
+            CorCleanupStatus.COMPLETE,
+        )
+        self.assertEqual(self.request.cor_cleanup_attempts, 2)
+        self.assertIsNone(self.request.cor_file)
 
 
 @skipUnless(
@@ -377,3 +442,54 @@ class ServerDeletionAuthorizationRaceTests(TransactionTestCase):
 
         self.server.refresh_from_db()
         self.assertTrue(self.server.is_active)
+
+    def test_server_lock_precedes_unrelated_admin_locks(self):
+        unrelated_admin = User.objects.create_user(
+            email="unrelated-admin@example.com",
+            password="TestPassword123",
+            full_name="Unrelated Admin",
+            is_staff=True,
+            is_email_verified=True,
+        )
+        worker_pid = Queue()
+
+        def delete_as_admin():
+            connections.close_all()
+            try:
+                with connections["default"].cursor() as cursor:
+                    cursor.execute("SELECT pg_backend_pid()")
+                    worker_pid.put(cursor.fetchone()[0])
+                return delete_server(
+                    server_id=self.server.pk,
+                    actor=User.objects.get(pk=self.admin.pk),
+                    reason="Verify Server-first locking.",
+                )
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = None
+            lock_error = None
+            try:
+                with transaction.atomic():
+                    Server.objects.select_for_update().get(pk=self.server.pk)
+                    future = executor.submit(delete_as_admin)
+                    _wait_for_postgres_lock(worker_pid.get(timeout=10))
+                    with connection.cursor() as cursor:
+                        cursor.execute("SET LOCAL lock_timeout = '1s'")
+                    User.objects.select_for_update().get(pk=unrelated_admin.pk)
+            except OperationalError as error:
+                lock_error = error
+
+            if future is not None:
+                result = future.result(timeout=30)
+            else:
+                result = None
+
+        self.assertIsNone(
+            lock_error,
+            "Server deletion locked unrelated Admin rows before the Server.",
+        )
+        self.assertEqual(result, self.server.name)
+        self.server.refresh_from_db()
+        self.assertFalse(self.server.is_active)

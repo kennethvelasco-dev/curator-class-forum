@@ -91,15 +91,18 @@ def create_thread(request, server_id, channel_id):
         form = ThreadCreateForm(request.POST)
 
         if form.is_valid():
-            publish_post(
-                Thread(
-                    channel=channel,
-                    title=form.cleaned_data["title"],
-                    body=form.cleaned_data["body"],
-                ),
-                author=request.user,
-                is_anonymous=form.is_anonymous_choice,
-            )
+            try:
+                publish_post(
+                    Thread(
+                        channel=channel,
+                        title=form.cleaned_data["title"],
+                        body=form.cleaned_data["body"],
+                    ),
+                    author=request.user,
+                    is_anonymous=form.is_anonymous_choice,
+                )
+            except ValidationError as exc:
+                raise Http404 from exc
 
             return redirect(
                 "channels:subject",

@@ -9,7 +9,7 @@ from uuid import uuid4
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import connection, connections, transaction
+from django.db import OperationalError, connection, connections, transaction
 from django.test import TestCase, TransactionTestCase
 from django.urls import reverse
 from django.utils import timezone
@@ -805,3 +805,67 @@ class AuthorshipViewDeletionRaceTests(TransactionTestCase):
         self.assertEqual(ModerationAuditLog.objects.count(), 0)
         self.assertEqual(Notification.objects.count(), 0)
         self.assertEqual(ContentReport.objects.count(), 1)
+
+    def test_decision_and_authorship_view_lock_server_before_report(self):
+        officer = User.objects.create_user(
+            email="race-officer@example.com",
+            password="SecurePassword123!",
+            full_name="Race Officer",
+            is_email_verified=True,
+        )
+        Membership.objects.create(
+            user=officer,
+            server=self.server,
+            role=MembershipRole.OFFICER,
+            status=MembershipStatus.ACTIVE,
+        )
+        worker_pid = Queue()
+
+        def decide_report():
+            connections.close_all()
+            try:
+                with connections["default"].cursor() as cursor:
+                    cursor.execute("SELECT pg_backend_pid()")
+                    worker_pid.put(cursor.fetchone()[0])
+                return decide_content_report(
+                    report_id=self.report.pk,
+                    actor=User.objects.get(pk=officer.pk),
+                    outcome=ModerationOutcome.HIDDEN,
+                    reason="Concurrent moderation decision.",
+                )
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = None
+            lock_error = None
+            try:
+                with transaction.atomic():
+                    Server.objects.select_for_update().get(pk=self.server.pk)
+                    future = executor.submit(decide_report)
+                    _wait_for_postgres_lock(worker_pid.get(timeout=10))
+                    with connection.cursor() as cursor:
+                        cursor.execute("SET LOCAL lock_timeout = '1s'")
+                    record_authorship_view(
+                        report_id=self.report.pk,
+                        viewer=self.president,
+                        reason="Concurrent authorship review.",
+                        submission_key=uuid4(),
+                    )
+            except OperationalError as error:
+                lock_error = error
+
+            decision = future.result(timeout=30) if future is not None else None
+
+        self.assertIsNone(
+            lock_error,
+            "The moderation decision locked ContentReport before Server.",
+        )
+        self.assertEqual(decision.pk, self.report.pk)
+        self.report.refresh_from_db()
+        self.reply.refresh_from_db()
+        self.assertEqual(self.report.outcome, ModerationOutcome.HIDDEN)
+        self.assertEqual(
+            self.reply.moderation_status,
+            ModerationOutcome.HIDDEN,
+        )

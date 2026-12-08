@@ -1,21 +1,42 @@
 """Tests for platform Admin account deactivation/restoration."""
 
 from concurrent.futures import ThreadPoolExecutor
+from queue import Queue
 from threading import Barrier
+from time import monotonic, sleep
 from unittest import skipUnless
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.contrib.sessions.models import Session
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import connection, connections
+from django.db import OperationalError, connection, connections, transaction
 from django.test import TestCase, TransactionTestCase
 from django.urls import reverse
 
-from apps.accounts.services import deactivate_account, restore_account
+from apps.accounts.services import (
+    _invalidate_db_sessions_for_user,
+    deactivate_account,
+    restore_account,
+)
 from apps.moderation.models import ModerationAuditLog
 
 User = get_user_model()
+
+
+def _wait_for_postgres_lock(pid, timeout=10):
+    deadline = monotonic() + timeout
+    while monotonic() < deadline:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT wait_event_type FROM pg_stat_activity WHERE pid = %s",
+                [pid],
+            )
+            row = cursor.fetchone()
+        if row and row[0] == "Lock":
+            return
+        sleep(0.02)
+    raise AssertionError("Worker did not block on a PostgreSQL row lock.")
 
 
 class AdminAccountDeactivationTests(TestCase):
@@ -359,6 +380,45 @@ class AdminAccountDeactivationTests(TestCase):
         new_response = new_client.get(reverse("accounts:dashboard"))
         self.assertEqual(new_response.status_code, 200)
 
+    def test_session_sweep_preserves_sessions_created_after_restoration(self):
+        old_client = self.client.__class__()
+        old_client.force_login(self.target)
+        old_session_key = old_client.session.session_key
+        revoked_hashes = []
+
+        with patch(
+            "apps.accounts.services._invalidate_db_sessions_for_user",
+            side_effect=lambda user_id, auth_hash: revoked_hashes.append(
+                (user_id, auth_hash)
+            ),
+        ):
+            deactivate_account(
+                user_id=self.target.pk,
+                actor=self.admin,
+                reason="Invalidate the prior session generation.",
+            )
+
+        restore_account(
+            user_id=self.target.pk,
+            actor=self.admin,
+            reason="Restore access.",
+        )
+        self.target.refresh_from_db()
+        new_client = self.client.__class__()
+        new_client.force_login(self.target)
+        new_session_key = new_client.session.session_key
+
+        self.assertEqual(len(revoked_hashes), 1)
+        self.assertEqual(revoked_hashes[0][0], self.target.pk)
+        _invalidate_db_sessions_for_user(*revoked_hashes[0])
+
+        self.assertFalse(Session.objects.filter(pk=old_session_key).exists())
+        self.assertTrue(Session.objects.filter(pk=new_session_key).exists())
+        self.assertEqual(
+            new_client.get(reverse("accounts:dashboard")).status_code,
+            200,
+        )
+
     def test_session_sweep_failure_does_not_undo_deactivation(self):
         with (
             patch(
@@ -383,6 +443,135 @@ class AdminAccountDeactivationTests(TestCase):
     "PostgreSQL row-lock concurrency is not verified on this database.",
 )
 class AdminDeactivationConcurrencyTests(TransactionTestCase):
+    def test_restoration_locks_inactive_staff_targets_in_global_order(self):
+        inactive_admin = User.objects.create_user(
+            email="ordered-inactive-admin@example.com",
+            password="TestPassword123",
+            full_name="Ordered Inactive Admin",
+            is_active=False,
+            is_staff=True,
+            is_email_verified=True,
+        )
+        active_admin = User.objects.create_user(
+            email="ordered-active-admin@example.com",
+            password="TestPassword123",
+            full_name="Ordered Active Admin",
+            is_staff=True,
+            is_email_verified=True,
+        )
+        worker_pid = Queue()
+
+        def restore():
+            connections.close_all()
+            try:
+                with connections["default"].cursor() as cursor:
+                    cursor.execute("SELECT pg_backend_pid()")
+                    worker_pid.put(cursor.fetchone()[0])
+                actor = User.objects.get(pk=active_admin.pk)
+                return restore_account(
+                    user_id=inactive_admin.pk,
+                    actor=actor,
+                    reason="Stable account-lock ordering.",
+                )
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = None
+            lock_error = None
+            try:
+                with transaction.atomic():
+                    User.objects.select_for_update().get(pk=inactive_admin.pk)
+                    future = executor.submit(restore)
+                    _wait_for_postgres_lock(worker_pid.get(timeout=10))
+                    with connection.cursor() as cursor:
+                        cursor.execute("SET LOCAL lock_timeout = '1s'")
+                    User.objects.select_for_update().get(pk=active_admin.pk)
+            except OperationalError as error:
+                lock_error = error
+
+            restored = future.result(timeout=30) if future is not None else None
+
+        self.assertIsNone(
+            lock_error,
+            "Restoration locked active admins before its lower-PK target.",
+        )
+        self.assertEqual(restored.pk, inactive_admin.pk)
+        inactive_admin.refresh_from_db()
+        self.assertTrue(inactive_admin.is_active)
+
+    def test_concurrent_restoration_and_account_deactivation_complete(self):
+        inactive_admin = User.objects.create_user(
+            email="inactive-admin@example.com",
+            password="TestPassword123",
+            full_name="Inactive Admin",
+            is_active=False,
+            is_staff=True,
+            is_email_verified=True,
+        )
+        restore_admin = User.objects.create_user(
+            email="restore-admin@example.com",
+            password="TestPassword123",
+            full_name="Restore Admin",
+            is_staff=True,
+            is_email_verified=True,
+        )
+        deactivate_admin = User.objects.create_user(
+            email="deactivate-admin@example.com",
+            password="TestPassword123",
+            full_name="Deactivate Admin",
+            is_staff=True,
+            is_email_verified=True,
+        )
+        target = User.objects.create_user(
+            email="deactivation-target@example.com",
+            password="TestPassword123",
+            full_name="Deactivation Target",
+            is_email_verified=True,
+        )
+        barrier = Barrier(2)
+
+        def restore():
+            connections.close_all()
+            try:
+                actor = User.objects.get(pk=restore_admin.pk)
+                barrier.wait(timeout=10)
+                restore_account(
+                    user_id=inactive_admin.pk,
+                    actor=actor,
+                    reason="Concurrent restoration.",
+                )
+                return "restored"
+            finally:
+                connections.close_all()
+
+        def deactivate():
+            connections.close_all()
+            try:
+                actor = User.objects.get(pk=deactivate_admin.pk)
+                barrier.wait(timeout=10)
+                deactivate_account(
+                    user_id=target.pk,
+                    actor=actor,
+                    reason="Concurrent account administration.",
+                )
+                return "deactivated"
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = (
+                executor.submit(restore),
+                executor.submit(deactivate),
+            )
+            outcomes = [future.result(timeout=30) for future in futures]
+
+        inactive_admin.refresh_from_db()
+        target.refresh_from_db()
+        self.assertEqual(outcomes, ["restored", "deactivated"])
+        self.assertTrue(inactive_admin.is_active)
+        self.assertFalse(target.is_active)
+
     def test_concurrent_mutual_deactivation_preserves_an_active_admin(self):
         first_admin = User.objects.create_user(
             email="first-admin@example.com",

@@ -35,21 +35,24 @@ def delete_server(*, server_id, actor, reason):
 
     with transaction.atomic(using=db_alias):
         User = get_user_model()
-        active_admin_ids = list(
-            User.objects.using(db_alias)
-            .select_for_update()
-            .filter(is_active=True, is_staff=True)
-            .order_by("pk")
-            .values_list("pk", flat=True)
-        )
-        if actor.pk not in active_admin_ids:
-            raise PermissionDenied
-
         server = (
             Server.objects.using(db_alias)
             .select_for_update()
-            .get(pk=server_id)
+            .filter(pk=server_id)
+            .first()
         )
+        actor_row = (
+            User.objects.using(db_alias)
+            .select_for_update()
+            .filter(pk=actor.pk)
+            .first()
+        )
+        if actor_row is None or not actor_row.is_active or not actor_row.is_staff:
+            raise PermissionDenied
+        if server is None:
+            raise Server.DoesNotExist(
+                f"Server matching query does not exist: pk={server_id}"
+            )
 
         if not server.is_active:
             raise ValidationError("This server is already deleted.")
@@ -116,16 +119,30 @@ def delete_server(*, server_id, actor, reason):
             updated_at=now,
         )
 
-        JoinRequest.objects.using(db_alias).filter(
+        pending_requests = JoinRequest.objects.using(db_alias).filter(
             server_id=server.pk,
             status=RequestStatus.PENDING,
-        ).update(
+        )
+        pending_cor_request_ids = list(
+            pending_requests
+            .exclude(cor_file__isnull=True)
+            .exclude(cor_file="")
+            .values_list("pk", flat=True)
+        )
+        pending_requests.update(
             status=RequestStatus.REJECTED,
             decision_reason=f"Server deleted: {reason}",
             reviewed_by_id=actor.pk,
             reviewed_at=now,
             updated_at=now,
         )
+        if pending_cor_request_ids:
+            JoinRequest.objects.using(db_alias).filter(
+                pk__in=pending_cor_request_ids,
+            ).update(cor_cleanup_status=CorCleanupStatus.PENDING)
+            cor_request_ids.extend(
+                ("join", pk) for pk in pending_cor_request_ids
+            )
 
         server_name = server.name
 

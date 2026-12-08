@@ -27,11 +27,25 @@ def publish_post(post, *, author, is_anonymous, submission_key=None):
     """
     with transaction.atomic():
         if isinstance(post, Reply):
-            post.thread = Thread.objects.select_for_update().get(
+            candidate_thread = Thread.objects.select_related("channel").get(
                 pk=post.thread_id
             )
-            channel = post.thread.channel
-            server_id = channel.server_id
+            server_id = candidate_thread.channel.server_id
+        else:
+            server_id = post.channel.server_id
+
+        server = Server.objects.select_for_update().get(pk=server_id)
+
+        if isinstance(post, Reply):
+            post.thread = (
+                Thread.objects.select_for_update(of=("self",))
+                .select_related("channel")
+                .get(pk=post.thread_id)
+            )
+            if post.thread.channel.server_id != server.pk:
+                raise ValidationError(
+                    {"server": "This thread no longer belongs to this server."}
+                )
             if submission_key is not None:
                 existing = Reply.objects.filter(
                     thread_id=post.thread_id,
@@ -41,11 +55,7 @@ def publish_post(post, *, author, is_anonymous, submission_key=None):
                 if existing is not None:
                     return existing
                 post.submission_key = submission_key
-        else:
-            channel = post.channel
-            server_id = channel.server_id
 
-        server = Server.objects.select_for_update().get(pk=server_id)
         if not server.is_active:
             raise ValidationError(
                 {

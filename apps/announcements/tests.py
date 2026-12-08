@@ -1749,7 +1749,16 @@ class AnnouncementPublishingTests(TestCase):
         stale_form = self.client.get(self.announcement_edit_url(announcement))
         first_token = first_form.context["version_token"]
         stale_token = stale_form.context["version_token"]
-        self.assertEqual(first_token, stale_token)
+        self.assertEqual(
+            signing.loads(
+                first_token,
+                salt=announcement_services.VERSION_TOKEN_SALT,
+            ),
+            signing.loads(
+                stale_token,
+                salt=announcement_services.VERSION_TOKEN_SALT,
+            ),
+        )
 
         first_response = self.client.post(
             self.announcement_edit_url(announcement),

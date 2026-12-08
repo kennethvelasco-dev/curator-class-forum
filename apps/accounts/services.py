@@ -6,7 +6,7 @@ import uuid
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import F
+from django.db.models import F, Q
 
 from apps.moderation.models import AuditAction, ModerationAuditLog
 
@@ -14,7 +14,7 @@ from apps.moderation.models import AuditAction, ModerationAuditLog
 logger = logging.getLogger(__name__)
 
 
-def _invalidate_db_sessions_for_user(user_id):
+def _invalidate_db_sessions_for_user(user_id, revoked_auth_hash):
     """Best-effort termination of database-backed sessions for a user.
 
     Physical session deletion is secondary to the durable session_auth_version
@@ -27,51 +27,41 @@ def _invalidate_db_sessions_for_user(user_id):
 
     for session in Session.objects.iterator():
         session_data = session.get_decoded()
-        if str(session_data.get("_auth_user_id")) == str(user_id):
+        if (
+            str(session_data.get("_auth_user_id")) == str(user_id)
+            and session_data.get("_auth_user_hash") == revoked_auth_hash
+        ):
             session.delete()
 
 
-def _lock_active_platform_admins(*, db_alias):
-    """Lock the active admin roster in a consistent order."""
-    User = get_user_model()
-    return {
-        admin.pk: admin
-        for admin in (
-            User.objects.using(db_alias)
-            .select_for_update()
-            .filter(
-                is_active=True,
-                is_staff=True,
-            )
-            .order_by("pk")
-        )
-    }
-
-
-def _require_platform_admin(user, *, active_admins):
-    if user.pk not in active_admins:
-        raise PermissionDenied
-
-
 def _lock_account(*, user_id, actor_id, db_alias):
+    """Lock the active admin roster and target accounts in one stable order."""
     User = get_user_model()
-    locked = {
+    locked_users = {
         user.pk: user
         for user in (
             User.objects.using(db_alias)
             .select_for_update()
-            .filter(pk__in=sorted({actor_id, user_id}))
+            .filter(
+                Q(is_active=True, is_staff=True)
+                | Q(pk__in={actor_id, user_id})
+            )
             .order_by("pk")
         )
     }
-    if user_id not in locked:
+    if user_id not in locked_users:
         raise User.DoesNotExist(
             f"User matching query does not exist: pk={user_id}"
         )
-    actor_row = locked.get(actor_id)
+    actor_row = locked_users.get(actor_id)
     if actor_row is None or not actor_row.is_active or not actor_row.is_staff:
         raise PermissionDenied
-    return locked[user_id]
+    active_admin_ids = {
+        pk
+        for pk, account in locked_users.items()
+        if account.is_active and account.is_staff
+    }
+    return locked_users[user_id], active_admin_ids
 
 
 def deactivate_account(*, user_id, actor, reason):
@@ -92,11 +82,7 @@ def deactivate_account(*, user_id, actor, reason):
         raise ValidationError("A reason is required.")
 
     with transaction.atomic(using=db_alias):
-        # Serialize account administration and last-admin checks on one
-        # consistently ordered set of active admin rows.
-        active_admins = _lock_active_platform_admins(db_alias=db_alias)
-        _require_platform_admin(actor, active_admins=active_admins)
-        user = _lock_account(
+        user, active_admin_ids = _lock_account(
             user_id=user_id,
             actor_id=actor.pk,
             db_alias=db_alias,
@@ -109,11 +95,12 @@ def deactivate_account(*, user_id, actor, reason):
             raise ValidationError("You cannot deactivate your own account.")
 
         # Prevent removal of the last active platform administrator.
-        if user.pk in active_admins and len(active_admins) <= 1:
+        if user.pk in active_admin_ids and len(active_admin_ids) <= 1:
             raise ValidationError(
                 "Cannot deactivate the last active platform administrator."
             )
 
+        revoked_auth_hash = user.get_session_auth_hash()
         user.is_active = False
         user.session_auth_version = F("session_auth_version") + 1
         user.save(
@@ -132,7 +119,7 @@ def deactivate_account(*, user_id, actor, reason):
 
     # Best-effort physical cleanup; durable invalidation already committed.
     try:
-        _invalidate_db_sessions_for_user(user.pk)
+        _invalidate_db_sessions_for_user(user.pk, revoked_auth_hash)
     except Exception:
         logger.warning(
             "Session sweep raised after committed deactivation for user_id=%s; "
@@ -157,9 +144,7 @@ def restore_account(*, user_id, actor, reason):
         raise ValidationError("A reason is required.")
 
     with transaction.atomic(using=db_alias):
-        active_admins = _lock_active_platform_admins(db_alias=db_alias)
-        _require_platform_admin(actor, active_admins=active_admins)
-        user = _lock_account(
+        user, _active_admin_ids = _lock_account(
             user_id=user_id,
             actor_id=actor.pk,
             db_alias=db_alias,

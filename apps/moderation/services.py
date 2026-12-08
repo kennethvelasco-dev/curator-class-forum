@@ -123,13 +123,21 @@ def decide_content_report(*, report_id, actor, outcome, reason):
     report_record = ContentReport.objects.get(pk=report_id)
     db_alias = report_record._state.db
     with transaction.atomic(using=db_alias):
+        server = (
+            Server.objects.using(db_alias)
+            .select_for_update()
+            .get(pk=report_record.server_id)
+        )
         report = (
             ContentReport.objects.using(db_alias)
-            .select_for_update()
-            .select_related("server")
+            .select_for_update(of=("self",))
             .get(pk=report_id)
         )
-        _require_verified_active_member(actor, report.server, db_alias=db_alias)
+        if report.server_id != server.pk:
+            raise ValidationError(
+                "The report no longer belongs to the selected server."
+            )
+        _require_verified_active_member(actor, server, db_alias=db_alias)
         if not Membership.objects.using(db_alias).filter(
             user_id=actor.pk,
             server_id=report.server_id,
