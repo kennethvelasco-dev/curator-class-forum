@@ -59,7 +59,14 @@ class AuthorshipViewForm(forms.Form):
     reason = forms.CharField(
         max_length=2000,
         strip=True,
-        widget=forms.Textarea(attrs={"rows": 5, "maxlength": 2000}),
+        widget=forms.Textarea(
+            attrs={
+                "rows": 5,
+                "maxlength": 2000,
+                "required": True,
+                "minlength": 1,
+            }
+        ),
         error_messages={"required": "A reason is required to view authorship."},
     )
     authority_report = forms.ModelChoiceField(
@@ -77,3 +84,15 @@ class AuthorshipViewForm(forms.Form):
         self.fields["authority_report"].required = is_platform_admin
         if not is_platform_admin:
             del self.fields["authority_report"]
+
+    def clean_reason(self):
+        reason = (self.cleaned_data.get("reason") or "").strip()
+        if not reason:
+            raise forms.ValidationError(
+                "A non-empty justification is required to view authorship."
+            )
+        if len(reason) > 2000:
+            raise forms.ValidationError(
+                "The justification cannot exceed 2,000 characters."
+            )
+        return reason
