@@ -15,7 +15,10 @@ from django.views.decorators.http import require_http_methods
 
 from apps.accounts.decorators import verified_required
 from apps.channels.models import Channel
-from apps.discussions.anonymity.posting import publish_post
+from apps.discussions.anonymity.posting import (
+    ServerPublicationRaceError,
+    publish_post,
+)
 from apps.discussions.anonymity.service import (
     AliasAllocationError,
     resolve_identities,
@@ -91,15 +94,18 @@ def create_thread(request, server_id, channel_id):
         form = ThreadCreateForm(request.POST)
 
         if form.is_valid():
-            publish_post(
-                Thread(
-                    channel=channel,
-                    title=form.cleaned_data["title"],
-                    body=form.cleaned_data["body"],
-                ),
-                author=request.user,
-                is_anonymous=form.is_anonymous_choice,
-            )
+            try:
+                publish_post(
+                    Thread(
+                        channel=channel,
+                        title=form.cleaned_data["title"],
+                        body=form.cleaned_data["body"],
+                    ),
+                    author=request.user,
+                    is_anonymous=form.is_anonymous_choice,
+                )
+            except ServerPublicationRaceError:
+                raise Http404
 
             return redirect(
                 "channels:subject",
@@ -158,8 +164,8 @@ def thread_detail(request, thread_id):
                     is_anonymous=form.is_anonymous_choice,
                     submission_key=form.cleaned_data["submission_key"],
                 )
-            except ValidationError as exc:
-                raise Http404 from exc
+            except ServerPublicationRaceError:
+                raise Http404
             except AliasAllocationError:
                 form.add_error(
                     None,

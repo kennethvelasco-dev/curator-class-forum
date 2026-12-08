@@ -9,7 +9,13 @@ from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core import signing
-from django.db import IntegrityError, OperationalError, connection, transaction
+from django.db import (
+    IntegrityError,
+    OperationalError,
+    ProgrammingError,
+    connection,
+    transaction,
+)
 from django.test import TestCase
 from django.urls import reverse
 from django.utils import timezone
@@ -1743,7 +1749,16 @@ class AnnouncementPublishingTests(TestCase):
         stale_form = self.client.get(self.announcement_edit_url(announcement))
         first_token = first_form.context["version_token"]
         stale_token = stale_form.context["version_token"]
-        self.assertEqual(first_token, stale_token)
+        self.assertEqual(
+            signing.loads(
+                first_token,
+                salt=announcement_services.VERSION_TOKEN_SALT,
+            ),
+            signing.loads(
+                stale_token,
+                salt=announcement_services.VERSION_TOKEN_SALT,
+            ),
+        )
 
         first_response = self.client.post(
             self.announcement_edit_url(announcement),
@@ -2190,7 +2205,12 @@ class AnnouncementDatabaseConstraintTests(TestCase):
         return Announcement.objects.create(**values)
 
     def test_database_rejects_announcement_for_default_channel(self):
-        with self.assertRaises(IntegrityError):
+        expected_exception = (
+            ProgrammingError
+            if connection.vendor == "postgresql"
+            else IntegrityError
+        )
+        with self.assertRaises(expected_exception):
             with transaction.atomic():
                 self.create_announcement(
                     subject_channel=self.default_channel,
@@ -2199,7 +2219,12 @@ class AnnouncementDatabaseConstraintTests(TestCase):
     def test_database_prevents_subject_channel_type_change_with_announcements(self):
         self.create_announcement()
 
-        with self.assertRaises(IntegrityError):
+        expected_exception = (
+            ProgrammingError
+            if connection.vendor == "postgresql"
+            else IntegrityError
+        )
+        with self.assertRaises(expected_exception):
             with transaction.atomic():
                 Channel.objects.filter(
                     pk=self.subject_channel.pk,
@@ -2212,7 +2237,12 @@ class AnnouncementDatabaseConstraintTests(TestCase):
     def test_database_rejects_updating_announcement_to_default_channel(self):
         announcement = self.create_announcement()
 
-        with self.assertRaises(IntegrityError):
+        expected_exception = (
+            ProgrammingError
+            if connection.vendor == "postgresql"
+            else IntegrityError
+        )
+        with self.assertRaises(expected_exception):
             with transaction.atomic():
                 Announcement.objects.filter(
                     pk=announcement.pk,

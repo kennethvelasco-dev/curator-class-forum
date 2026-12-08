@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+
+{% block title %}Delete server — Curator{% endblock %}
+
+{% block content %}
+<section class="account-page">
+    <div class="account-card">
+        <p class="eyebrow">Platform administration</p>
+        <h1>Delete server</h1>
+
+        {% if messages %}
+            {% for message in messages %}
+                <p class="account-intro" role="status">{{ message }}</p>
+            {% endfor %}
+        {% endif %}
+
+        {% if error %}
+            <p class="account-intro" style="color: var(--color-error);">{{ error }}</p>
+        {% endif %}
+
+        <p class="account-intro">
+            Logically delete <strong>{{ server.name }}</strong>
+            (slug: {{ server.slug }}). The server will be removed from active use.
+            Channels, threads, replies, announcements, and audit logs will be retained.
+            Active memberships and channel access will be revoked.
+        </p>
+
+        <form method="post" action="{% url 'servers:admin_delete_server' server.pk %}" class="account-form">
+            {% csrf_token %}
+            <div class="form-field">
+                <label for="id_reason">Reason for deletion</label>
+                <textarea name="reason" id="id_reason" required></textarea>
+            </div>
+            <p class="account-intro" style="color: var(--color-warning);">
+                This removes the server from active use while retaining its
+                channels, threads, replies, announcements, and audit history.
+            </p>
+            <button class="button button--danger" type="submit" onclick="return confirm('Remove this server from active use?')">Delete server</button>
+            <a href="{% url 'servers:admin_server_request_queue' %}" class="button button--secondary">Cancel</a>
+        </form>
+    </div>
+</section>
+{% endblock %}

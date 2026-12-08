@@ -158,12 +158,24 @@ class AnnouncementCompatibilityMigrationTests(TransactionTestCase):
     def assert_compatibility_triggers(self):
         expected = {
             "announcements_subject_channel_insert",
-            "announcements_subject_channel_update",
             "channels_prevent_announcement_type_change",
-            "announcements_sync_legacy_server_insert",
-            "announcements_sync_legacy_server_update",
-            "channels_sync_announcement_legacy_server",
         }
+        if connection.vendor == "postgresql":
+            expected.update(
+                {
+                    "announcements_sync_legacy_server",
+                    "channels_sync_announcement_legacy_server",
+                }
+            )
+        else:
+            expected.update(
+                {
+                    "announcements_subject_channel_update",
+                    "announcements_sync_legacy_server_insert",
+                    "announcements_sync_legacy_server_update",
+                    "channels_sync_announcement_legacy_server",
+                }
+            )
         self.assertTrue(expected.issubset(self.trigger_names()))
 
     def test_fresh_install_migrates_to_nullable_compatibility_schema(self):

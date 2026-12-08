@@ -49,4 +49,9 @@ urlpatterns = [
         views.transfer_presidency_view,
         name="transfer_presidency",
     ),
+    path(
+        "admin/servers/<int:server_id>/delete/",
+        views.admin_delete_server,
+        name="admin_delete_server",
+    ),
 ]

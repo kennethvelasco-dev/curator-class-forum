@@ -60,6 +60,9 @@ class User(AbstractUser):
     consent_accepted = models.BooleanField(default=False)
     consent_at = models.DateTimeField(blank=True, null=True)
     consent_version = models.CharField(max_length=20, blank=True, default="")
+    # Incremented on deactivation so sessions issued before that event stay
+    # invalid even after the account is restored (Django session auth hash).
+    session_auth_version = models.PositiveIntegerField(default=0)
 
     objects = UserManager()
 
@@ -81,6 +84,17 @@ class User(AbstractUser):
     def save(self, *args, **kwargs):
         self.email = UserManager.normalize_email(self.email)
         super().save(*args, **kwargs)
+
+    def get_session_auth_hash(self):
+        """Include session_auth_version so pre-deactivation sessions stay invalid."""
+        from django.utils.crypto import salted_hmac
+
+        key_salt = "django.contrib.auth.models.AbstractBaseUser.get_session_auth_hash"
+        return salted_hmac(
+            key_salt,
+            self.password + str(self.session_auth_version),
+            algorithm="sha256",
+        ).hexdigest()
 
     def get_full_name(self):
         return self.full_name

@@ -14,7 +14,12 @@ from apps.moderation.models import (
     ModerationOutcome,
     ReportReason,
 )
-from apps.servers.models import Membership, MembershipRole, MembershipStatus
+from apps.servers.models import (
+    Membership,
+    MembershipRole,
+    MembershipStatus,
+    Server,
+)
 from apps.servers.services.access import user_can_access_channel
 
 
@@ -118,13 +123,21 @@ def decide_content_report(*, report_id, actor, outcome, reason):
     report_record = ContentReport.objects.get(pk=report_id)
     db_alias = report_record._state.db
     with transaction.atomic(using=db_alias):
+        server = (
+            Server.objects.using(db_alias)
+            .select_for_update()
+            .get(pk=report_record.server_id)
+        )
         report = (
             ContentReport.objects.using(db_alias)
-            .select_for_update()
-            .select_related("server")
+            .select_for_update(of=("self",))
             .get(pk=report_id)
         )
-        _require_verified_active_member(actor, report.server, db_alias=db_alias)
+        if report.server_id != server.pk:
+            raise ValidationError(
+                "The report no longer belongs to the selected server."
+            )
+        _require_verified_active_member(actor, server, db_alias=db_alias)
         if not Membership.objects.using(db_alias).filter(
             user_id=actor.pk,
             server_id=report.server_id,
@@ -224,29 +237,33 @@ def record_authorship_view(
     submission_key,
     authority_report_id=None,
 ):
-    report_record = ContentReport.objects.select_related("server").get(
-        pk=report_id,
-    )
+    report_record = ContentReport.objects.only("pk", "server_id").get(pk=report_id)
     db_alias = report_record._state.db
-    if report_record.reply_id is None:
-        raise ValidationError("Authorship can only be viewed for a reported reply.")
 
     with transaction.atomic(using=db_alias):
+        server = (
+            Server.objects.using(db_alias)
+            .select_for_update()
+            .get(pk=report_record.server_id)
+        )
         report = (
             ContentReport.objects.using(db_alias)
-            .select_for_update()
-            .select_related("server", "reply__thread__channel")
+            .select_for_update(of=("self",))
             .get(pk=report_id)
         )
+        if report.reply_id is None:
+            raise ValidationError(
+                "Authorship can only be viewed for a reported reply."
+            )
         reply = (
             Reply.objects.using(db_alias)
             .select_for_update()
             .select_related("thread__channel")
             .get(pk=report.reply_id)
         )
-        server = reply.thread.channel.server
         if (
             report.server_id != server.pk
+            or reply.thread.channel.server_id != server.pk
             or not server.is_active
             or not reply.is_anonymous
             or not isinstance(reason, str)

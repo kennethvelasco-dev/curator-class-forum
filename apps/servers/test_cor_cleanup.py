@@ -1482,20 +1482,30 @@ class CorCleanupMigrationTests(TransactionTestCase):
                     "servers",
                     "announcements",
                     "notifications",
+                    "moderation",
                 )
             ]
             migrate_from_targets.append(migrate_from)
             executor.migrate(migrate_from_targets)
 
-            legacy_apps = executor.loader.project_state(
-                migrate_from_targets
-            ).apps
+            legacy_apps = executor.loader.project_state([migrate_from]).apps
             LegacyServer = legacy_apps.get_model("servers", "Server")
             LegacyServerRequest = legacy_apps.get_model(
                 "servers",
                 "ServerRequest",
             )
             LegacyJoinRequest = legacy_apps.get_model("servers", "JoinRequest")
+            cleanup_fields = {
+                "cor_cleanup_status",
+                "cor_cleanup_attempts",
+                "cor_cleanup_last_attempt_at",
+            }
+            self.assertFalse(
+                cleanup_fields.intersection(
+                    field.name
+                    for field in LegacyServerRequest._meta.get_fields()
+                )
+            )
             legacy_server = LegacyServer.objects.create(
                 name="Legacy Class",
                 slug=uuid.uuid4().hex,
@@ -1535,13 +1545,12 @@ class CorCleanupMigrationTests(TransactionTestCase):
                     "servers",
                     "announcements",
                     "notifications",
+                    "moderation",
                 )
             ]
             migrate_to_targets.append(migrate_to)
             MigrationExecutor(connection).migrate(migrate_to_targets)
-            migrated_apps = MigrationExecutor(connection).loader.project_state(
-                migrate_to_targets
-            ).apps
+            migrated_apps = executor.loader.project_state([migrate_to]).apps
             for model_name, request_pk, status, file_key in cases:
                 migrated_model = migrated_apps.get_model(
                     "servers",

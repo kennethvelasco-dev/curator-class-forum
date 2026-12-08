@@ -1,11 +1,16 @@
 """Tests for report decisions and authorship-view notification workflows."""
 
+from concurrent.futures import ThreadPoolExecutor
+from queue import Queue
+from time import monotonic, sleep
+from unittest import skipUnless
 from unittest import mock
 from uuid import uuid4
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.test import TestCase
+from django.db import OperationalError, connection, connections, transaction
+from django.test import TestCase, TransactionTestCase
 from django.urls import reverse
 from django.utils import timezone
 
@@ -36,6 +41,21 @@ from apps.servers.models import (
 
 
 User = get_user_model()
+
+
+def _wait_for_postgres_lock(pid, timeout=10):
+    deadline = monotonic() + timeout
+    while monotonic() < deadline:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT wait_event_type FROM pg_stat_activity WHERE pid = %s",
+                [pid],
+            )
+            row = cursor.fetchone()
+        if row and row[0] == "Lock":
+            return
+        sleep(0.02)
+    raise AssertionError("Worker did not block on a PostgreSQL row lock.")
 
 
 class ModerationNotificationTests(TestCase):
@@ -434,6 +454,102 @@ class ModerationNotificationTests(TestCase):
             [audit],
         )
 
+    def test_admin_can_review_audit_history_for_inactive_server(self):
+        report = self._file_reply_report()
+        authority_report = submit_abuse_of_authority_report(
+            reporter=self.reporter,
+            server=self.server,
+            description="Reviewing the retained server history.",
+            submission_key=uuid4(),
+        )
+        audit, _ = record_authorship_view(
+            report_id=report.pk,
+            viewer=self.admin,
+            reason="Retained audit entry.",
+            submission_key=uuid4(),
+            authority_report_id=authority_report.pk,
+        )
+        self.server.is_active = False
+        self.server.save(update_fields=("is_active",))
+        Membership.objects.filter(
+            user=self.president,
+            server=self.server,
+        ).update(status=MembershipStatus.REMOVED)
+
+        audit_url = reverse("moderation:audit_log", args=(self.server.pk,))
+        self.client.force_login(self.admin)
+        admin_response = self.client.get(audit_url)
+        self.assertEqual(admin_response.status_code, 200)
+        self.assertContains(admin_response, audit.reason)
+
+        self.client.force_login(self.president)
+        president_response = self.client.get(audit_url)
+        self.assertEqual(president_response.status_code, 403)
+
+    def test_authorship_view_revalidates_report_server_relationship(self):
+        report = self._file_reply_report()
+        other_server = Server.objects.create(
+            name="Mismatched Report Server",
+            slug="mismatched-report-server",
+            created_by=self.reporter,
+        )
+        ContentReport.objects.filter(pk=report.pk).update(server=other_server)
+
+        with self.assertRaises(ValidationError):
+            record_authorship_view(
+                report_id=report.pk,
+                viewer=self.president,
+                reason="Should not disclose across servers.",
+                submission_key=uuid4(),
+            )
+
+        self.assertEqual(ModerationAuditLog.objects.count(), 0)
+        self.assertEqual(Notification.objects.count(), 0)
+
+    def test_authorship_view_rejects_reply_from_a_different_server(self):
+        report = self._file_reply_report()
+        other_server = Server.objects.create(
+            name="Reply Relationship Server",
+            slug="reply-relationship-server",
+            created_by=self.author,
+        )
+        author_membership = Membership.objects.create(
+            user=self.author,
+            server=other_server,
+            role=MembershipRole.STUDENT,
+            status=MembershipStatus.ACTIVE,
+        )
+        MembershipSubject.objects.create(
+            membership=author_membership,
+            subject_code="CS101",
+        )
+        other_channel = Channel.objects.create(
+            server=other_server,
+            name="Other Subject",
+            slug="other-subject",
+            subject_code="CS101",
+            channel_type=ChannelType.SUBJECT,
+        )
+        other_thread = Thread.objects.create(
+            channel=other_channel,
+            author=self.author,
+            title="Different server thread",
+            body="The reply's new parent thread.",
+            is_anonymous=True,
+        )
+        Reply.objects.filter(pk=self.reply.pk).update(thread=other_thread)
+
+        with self.assertRaises(ValidationError):
+            record_authorship_view(
+                report_id=report.pk,
+                viewer=self.president,
+                reason="Reject a mismatched reply relationship.",
+                submission_key=uuid4(),
+            )
+
+        self.assertEqual(ModerationAuditLog.objects.count(), 0)
+        self.assertEqual(Notification.objects.count(), 0)
+
     def test_audit_log_requires_login_and_verified_email(self):
         audit_url = reverse("moderation:audit_log", args=(self.server.pk,))
         anonymous_response = self.client.get(audit_url)
@@ -449,6 +565,7 @@ class ModerationNotificationTests(TestCase):
         unverified_response = self.client.get(audit_url)
 
         self.assertEqual(unverified_response.status_code, 403)
+
 
     def test_authorship_view_requires_president_or_scoped_platform_admin(self):
         report = self._file_reply_report()
@@ -584,4 +701,171 @@ class ModerationNotificationTests(TestCase):
                 reason=ReportReason.BULLYING,
                 submission_key=submission_key,
             )
+
+
+@skipUnless(
+    connection.vendor == "postgresql",
+    "PostgreSQL row-lock concurrency is not verified on this database.",
+)
+class AuthorshipViewDeletionRaceTests(TransactionTestCase):
+    def setUp(self):
+        self.author = User.objects.create_user(
+            email="race-author@example.com",
+            password="SecurePassword123!",
+            full_name="Race Author",
+            is_email_verified=True,
+        )
+        self.reporter = User.objects.create_user(
+            email="race-reporter@example.com",
+            password="SecurePassword123!",
+            full_name="Race Reporter",
+            is_email_verified=True,
+        )
+        self.president = User.objects.create_user(
+            email="race-president@example.com",
+            password="SecurePassword123!",
+            full_name="Race President",
+            is_email_verified=True,
+        )
+        self.server = Server.objects.create(
+            name="Authorship Race Server",
+            slug="authorship-race-server",
+        )
+        Membership.objects.create(
+            user=self.president,
+            server=self.server,
+            role=MembershipRole.PRESIDENT,
+            status=MembershipStatus.ACTIVE,
+        )
+        author_membership = Membership.objects.create(
+            user=self.author,
+            server=self.server,
+            role=MembershipRole.STUDENT,
+            status=MembershipStatus.ACTIVE,
+        )
+        MembershipSubject.objects.create(
+            membership=author_membership,
+            subject_code="RACE101",
+        )
+        channel = Channel.objects.create(
+            server=self.server,
+            name="Subject",
+            slug="subject",
+            channel_type=ChannelType.SUBJECT,
+            subject_code="RACE101",
+        )
+        thread = Thread.objects.create(
+            channel=channel,
+            author=self.author,
+            title="Reported thread",
+            body="Thread body",
+            is_anonymous=True,
+        )
+        self.reply = Reply.objects.create(
+            thread=thread,
+            author=self.author,
+            body="Anonymous reply",
+            is_anonymous=True,
+        )
+        self.report = ContentReport.objects.create(
+            server=self.server,
+            reporter=self.reporter,
+            reply=self.reply,
+            reason=ReportReason.SPAM,
+        )
+
+    def test_server_deletion_wins_before_authorship_disclosure(self):
+        worker_pid = Queue()
+
+        def view_authorship():
+            connections.close_all()
+            try:
+                with connections["default"].cursor() as cursor:
+                    cursor.execute("SELECT pg_backend_pid()")
+                    worker_pid.put(cursor.fetchone()[0])
+                return record_authorship_view(
+                    report_id=self.report.pk,
+                    viewer=User.objects.get(pk=self.president.pk),
+                    reason="Concurrent authorship review.",
+                    submission_key=uuid4(),
+                )
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            with transaction.atomic():
+                Server.objects.select_for_update().get(pk=self.server.pk)
+                future = executor.submit(view_authorship)
+                _wait_for_postgres_lock(worker_pid.get(timeout=10))
+                Server.objects.filter(pk=self.server.pk).update(is_active=False)
+
+            with self.assertRaises(ValidationError):
+                future.result(timeout=30)
+
+        self.assertEqual(ModerationAuditLog.objects.count(), 0)
+        self.assertEqual(Notification.objects.count(), 0)
         self.assertEqual(ContentReport.objects.count(), 1)
+
+    def test_decision_and_authorship_view_lock_server_before_report(self):
+        officer = User.objects.create_user(
+            email="race-officer@example.com",
+            password="SecurePassword123!",
+            full_name="Race Officer",
+            is_email_verified=True,
+        )
+        Membership.objects.create(
+            user=officer,
+            server=self.server,
+            role=MembershipRole.OFFICER,
+            status=MembershipStatus.ACTIVE,
+        )
+        worker_pid = Queue()
+
+        def decide_report():
+            connections.close_all()
+            try:
+                with connections["default"].cursor() as cursor:
+                    cursor.execute("SELECT pg_backend_pid()")
+                    worker_pid.put(cursor.fetchone()[0])
+                return decide_content_report(
+                    report_id=self.report.pk,
+                    actor=User.objects.get(pk=officer.pk),
+                    outcome=ModerationOutcome.HIDDEN,
+                    reason="Concurrent moderation decision.",
+                )
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            future = None
+            lock_error = None
+            try:
+                with transaction.atomic():
+                    Server.objects.select_for_update().get(pk=self.server.pk)
+                    future = executor.submit(decide_report)
+                    _wait_for_postgres_lock(worker_pid.get(timeout=10))
+                    with connection.cursor() as cursor:
+                        cursor.execute("SET LOCAL lock_timeout = '1s'")
+                    record_authorship_view(
+                        report_id=self.report.pk,
+                        viewer=self.president,
+                        reason="Concurrent authorship review.",
+                        submission_key=uuid4(),
+                    )
+            except OperationalError as error:
+                lock_error = error
+
+            decision = future.result(timeout=30) if future is not None else None
+
+        self.assertIsNone(
+            lock_error,
+            "The moderation decision locked ContentReport before Server.",
+        )
+        self.assertEqual(decision.pk, self.report.pk)
+        self.report.refresh_from_db()
+        self.reply.refresh_from_db()
+        self.assertEqual(self.report.outcome, ModerationOutcome.HIDDEN)
+        self.assertEqual(
+            self.reply.moderation_status,
+            ModerationOutcome.HIDDEN,
+        )

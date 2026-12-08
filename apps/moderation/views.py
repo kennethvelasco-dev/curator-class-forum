@@ -178,7 +178,7 @@ def report_queue(request, server_id):
 @verified_required
 @require_http_methods(["GET"])
 def audit_log(request, server_id):
-    server = get_object_or_404(Server, pk=server_id, is_active=True)
+    server = get_object_or_404(Server, pk=server_id)
     if not request.user.is_active:
         raise PermissionDenied
 
