@@ -1,1 +1,94 @@
+"""Admin registration for moderation models.
+
+Authorship-view audit records are application-immutable: ordinary users and
+officers have no edit/delete views. Django admin remains available only to
+platform staff for inspection; records are registered as read-only here.
+"""
+
 from django.contrib import admin
+
+from apps.moderation.models import (
+    AbuseOfAuthorityReport,
+    ContentReport,
+    ModerationAuditLog,
+)
+
+
+@admin.register(ContentReport)
+class ContentReportAdmin(admin.ModelAdmin):
+    list_display = ("pk", "server", "reason", "outcome", "created_at")
+    list_filter = ("reason", "outcome")
+    search_fields = ("submission_key",)
+    readonly_fields = (
+        "server",
+        "reporter",
+        "thread",
+        "reply",
+        "reason",
+        "submission_key",
+        "outcome",
+        "outcome_reason",
+        "decided_by",
+        "decided_at",
+        "created_at",
+    )
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(AbuseOfAuthorityReport)
+class AbuseOfAuthorityReportAdmin(admin.ModelAdmin):
+    list_display = ("pk", "server", "reporter", "created_at")
+    readonly_fields = (
+        "server",
+        "reporter",
+        "description",
+        "submission_key",
+        "created_at",
+    )
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
+
+
+@admin.register(ModerationAuditLog)
+class ModerationAuditLogAdmin(admin.ModelAdmin):
+    """Read-only inspection of retained moderation and authorship-view audits."""
+
+    list_display = ("pk", "action", "server", "actor", "created_at")
+    list_filter = ("action",)
+    search_fields = ("event_key", "reason")
+    readonly_fields = (
+        "server",
+        "actor",
+        "thread",
+        "reply",
+        "report",
+        "authority_report",
+        "action",
+        "reason",
+        "event_key",
+        "created_at",
+    )
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_change_permission(self, request, obj=None):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
