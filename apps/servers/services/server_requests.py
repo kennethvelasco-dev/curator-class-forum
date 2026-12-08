@@ -464,21 +464,32 @@ def decide_join_request(
         raise ValidationError({"decision_reason": "A reason is required."})
 
     with transaction.atomic():
+        server_id = JoinRequest.objects.values_list(
+            "server_id",
+            flat=True,
+        ).get(pk=request_id)
+        server = Server.objects.select_for_update().get(pk=server_id)
         if getattr(connection.features, "has_select_for_update_of", False):
             request_obj = (
                 JoinRequest.objects.select_for_update(of=("self",))
-                .select_related("server", "user")
                 .get(pk=request_id)
             )
         else:
             request_obj = (
                 JoinRequest.objects.select_for_update()
-                .select_related("server", "user")
                 .get(pk=request_id)
+            )
+        if request_obj.server_id != server.pk:
+            raise ValidationError(
+                {"server": "This request no longer belongs to the selected server."}
             )
         if request_obj.status != RequestStatus.PENDING:
             raise ValidationError({"status": "This request has already been decided."})
-        if not is_active_president_of_server(reviewer, request_obj.server):
+        if decision == RequestStatus.APPROVED and not server.is_active:
+            raise ValidationError(
+                {"server": "An inactive server cannot approve join requests."}
+            )
+        if not is_active_president_of_server(reviewer, server):
             raise ValidationError(
                 {"reviewer": "Only the active President of this server may review requests."}
             )
@@ -494,7 +505,7 @@ def decide_join_request(
         if decision == RequestStatus.APPROVED:
             existing_membership = Membership.objects.select_for_update().filter(
                 user=request_obj.user,
-                server=request_obj.server,
+                server=server,
             ).first()
             if existing_membership is None:
                 chosen_role = (membership_role or "").strip().lower()
@@ -504,7 +515,7 @@ def decide_join_request(
                     )
                 target_membership = Membership(
                     user=request_obj.user,
-                    server=request_obj.server,
+                    server=server,
                     role=MembershipRole.STUDENT,
                     status=MembershipStatus.ACTIVE,
                     joined_at=decision_at,

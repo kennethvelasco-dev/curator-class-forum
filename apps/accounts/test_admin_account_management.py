@@ -1,11 +1,15 @@
 """Tests for platform Admin account deactivation/restoration."""
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+from unittest import skipUnless
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.contrib.sessions.models import Session
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.test import TestCase
+from django.db import connection, connections
+from django.test import TestCase, TransactionTestCase
 from django.urls import reverse
 
 from apps.accounts.services import deactivate_account, restore_account
@@ -249,6 +253,35 @@ class AdminAccountDeactivationTests(TestCase):
                 reason="Unauthorized attempt.",
             )
 
+    def test_stale_admin_cannot_deactivate_after_staff_access_is_revoked(self):
+        stale_admin = User.objects.get(pk=self.admin.pk)
+        User.objects.filter(pk=self.admin.pk).update(is_staff=False)
+        inactive_target = User.objects.create_user(
+            email="inactive-target@example.com",
+            password="TestPassword123",
+            full_name="Inactive Target",
+            is_active=False,
+            is_email_verified=True,
+        )
+
+        with self.assertRaises(PermissionDenied):
+            deactivate_account(
+                user_id=self.target.pk,
+                actor=stale_admin,
+                reason="Stale admin authorization test.",
+            )
+        with self.assertRaises(PermissionDenied):
+            restore_account(
+                user_id=inactive_target.pk,
+                actor=stale_admin,
+                reason="Stale admin authorization test.",
+            )
+
+        self.target.refresh_from_db()
+        inactive_target.refresh_from_db()
+        self.assertTrue(self.target.is_active)
+        self.assertFalse(inactive_target.is_active)
+
     def test_deactivation_service_requires_reason(self):
         with self.assertRaises(ValidationError):
             deactivate_account(
@@ -300,3 +333,107 @@ class AdminAccountDeactivationTests(TestCase):
 
         response = target_client.get(reverse("accounts:dashboard"))
         self.assertEqual(response.status_code, 302)
+
+    def test_old_session_stays_invalid_after_restore_and_new_session_works(self):
+        old_client = self.client.__class__()
+        old_client.force_login(self.target)
+
+        with patch("apps.accounts.services._invalidate_db_sessions_for_user"):
+            deactivate_account(
+                user_id=self.target.pk,
+                actor=self.admin,
+                reason="Invalidate prior sessions.",
+            )
+        restore_account(
+            user_id=self.target.pk,
+            actor=self.admin,
+            reason="Restore access.",
+        )
+
+        old_response = old_client.get(reverse("accounts:dashboard"))
+        self.assertEqual(old_response.status_code, 302)
+
+        self.target.refresh_from_db()
+        new_client = self.client.__class__()
+        new_client.force_login(self.target)
+        new_response = new_client.get(reverse("accounts:dashboard"))
+        self.assertEqual(new_response.status_code, 200)
+
+    def test_session_sweep_failure_does_not_undo_deactivation(self):
+        with (
+            patch(
+                "apps.accounts.services._invalidate_db_sessions_for_user",
+                side_effect=RuntimeError("session storage unavailable"),
+            ),
+            self.assertLogs("apps.accounts.services", level="WARNING"),
+        ):
+            deactivate_account(
+                user_id=self.target.pk,
+                actor=self.admin,
+                reason="Session cleanup failure test.",
+            )
+
+        self.target.refresh_from_db()
+        self.assertFalse(self.target.is_active)
+        self.assertEqual(self.target.session_auth_version, 1)
+
+
+@skipUnless(
+    connection.vendor == "postgresql",
+    "PostgreSQL row-lock concurrency is not verified on this database.",
+)
+class AdminDeactivationConcurrencyTests(TransactionTestCase):
+    def test_concurrent_mutual_deactivation_preserves_an_active_admin(self):
+        first_admin = User.objects.create_user(
+            email="first-admin@example.com",
+            password="TestPassword123",
+            full_name="First Admin",
+            is_staff=True,
+            is_email_verified=True,
+        )
+        second_admin = User.objects.create_user(
+            email="second-admin@example.com",
+            password="TestPassword123",
+            full_name="Second Admin",
+            is_staff=True,
+            is_email_verified=True,
+        )
+        barrier = Barrier(2)
+
+        def deactivate(actor_id, target_id):
+            connections.close_all()
+            try:
+                actor = User.objects.get(pk=actor_id)
+                barrier.wait(timeout=10)
+                deactivate_account(
+                    user_id=target_id,
+                    actor=actor,
+                    reason="Concurrent admin-removal test.",
+                )
+                return "deactivated"
+            except (PermissionDenied, ValidationError):
+                return "denied"
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            futures = (
+                executor.submit(
+                    deactivate,
+                    first_admin.pk,
+                    second_admin.pk,
+                ),
+                executor.submit(
+                    deactivate,
+                    second_admin.pk,
+                    first_admin.pk,
+                ),
+            )
+            outcomes = [future.result(timeout=30) for future in futures]
+
+        self.assertEqual(outcomes.count("deactivated"), 1)
+        self.assertEqual(outcomes.count("denied"), 1)
+        self.assertEqual(
+            User.objects.filter(is_active=True, is_staff=True).count(),
+            1,
+        )

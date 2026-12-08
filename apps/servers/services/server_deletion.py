@@ -9,6 +9,7 @@ from django.utils import timezone
 
 from apps.moderation.models import AuditAction, ModerationAuditLog
 from apps.servers.models import (
+    CorCleanupStatus,
     JoinRequest,
     Membership,
     MembershipStatus,
@@ -22,20 +23,9 @@ from apps.servers.services.cor_cleanup import attempt_cor_cleanup
 logger = logging.getLogger(__name__)
 
 
-def _require_platform_admin(user, *, db_alias):
-    if not get_user_model().objects.using(db_alias).filter(
-        pk=user.pk,
-        is_active=True,
-        is_staff=True,
-    ).exists():
-        raise PermissionDenied
-
-
 def delete_server(*, server_id, actor, reason):
     """Logically delete a server while retaining historical records."""
     db_alias = actor._state.db
-
-    _require_platform_admin(actor, db_alias=db_alias)
 
     reason = (reason or "").strip()
     if not reason:
@@ -44,6 +34,17 @@ def delete_server(*, server_id, actor, reason):
     cor_request_ids = []
 
     with transaction.atomic(using=db_alias):
+        User = get_user_model()
+        active_admin_ids = list(
+            User.objects.using(db_alias)
+            .select_for_update()
+            .filter(is_active=True, is_staff=True)
+            .order_by("pk")
+            .values_list("pk", flat=True)
+        )
+        if actor.pk not in active_admin_ids:
+            raise PermissionDenied
+
         server = (
             Server.objects.using(db_alias)
             .select_for_update()
@@ -65,6 +66,47 @@ def delete_server(*, server_id, actor, reason):
         server.is_active = False
         server.save(using=db_alias, update_fields=["is_active"])
 
+        final_statuses = (RequestStatus.APPROVED, RequestStatus.REJECTED)
+        cleanup_statuses = (
+            CorCleanupStatus.NOT_REQUIRED,
+            CorCleanupStatus.PENDING,
+        )
+        eligible_join_requests = (
+            JoinRequest.objects.using(db_alias)
+            .filter(
+                server_id=server.pk,
+                status__in=final_statuses,
+                cor_cleanup_status__in=cleanup_statuses,
+            )
+            .exclude(cor_file__isnull=True)
+            .exclude(cor_file="")
+        )
+        cor_request_ids.extend(
+            ("join", pk)
+            for pk in eligible_join_requests.values_list("pk", flat=True)
+        )
+        eligible_join_requests.update(
+            cor_cleanup_status=CorCleanupStatus.PENDING,
+        )
+
+        eligible_server_requests = (
+            ServerRequest.objects.using(db_alias)
+            .filter(
+                created_server_id=server.pk,
+                status__in=final_statuses,
+                cor_cleanup_status__in=cleanup_statuses,
+            )
+            .exclude(cor_file__isnull=True)
+            .exclude(cor_file="")
+        )
+        cor_request_ids.extend(
+            ("server", pk)
+            for pk in eligible_server_requests.values_list("pk", flat=True)
+        )
+        eligible_server_requests.update(
+            cor_cleanup_status=CorCleanupStatus.PENDING,
+        )
+
         Membership.objects.using(db_alias).filter(
             server_id=server.pk,
             status=MembershipStatus.ACTIVE,
@@ -84,26 +126,6 @@ def delete_server(*, server_id, actor, reason):
             reviewed_at=now,
             updated_at=now,
         )
-
-        join_request_ids = list(
-            JoinRequest.objects.using(db_alias).filter(
-                server_id=server.pk,
-            ).exclude(cor_file__isnull=True).exclude(cor_file="").values_list(
-                "pk",
-                flat=True,
-            )
-        )
-        cor_request_ids.extend(("join", pk) for pk in join_request_ids)
-
-        server_request_ids = list(
-            ServerRequest.objects.using(db_alias).filter(
-                created_server_id=server.pk,
-            ).exclude(cor_file__isnull=True).exclude(cor_file="").values_list(
-                "pk",
-                flat=True,
-            )
-        )
-        cor_request_ids.extend(("server", pk) for pk in server_request_ids)
 
         server_name = server.name
 

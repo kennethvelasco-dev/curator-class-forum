@@ -1,26 +1,49 @@
 """Tests for platform Admin server deletion."""
 
+from concurrent.futures import ThreadPoolExecutor
+from queue import Queue
+from time import monotonic, sleep
+from unittest import skipUnless
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.test import TestCase
+from django.db import connection, connections, transaction
+from django.test import TestCase, TransactionTestCase
 from django.urls import reverse
 
 from apps.channels.models import Channel, ChannelType
 from apps.discussions.models import Thread
 from apps.moderation.models import ModerationAuditLog
 from apps.servers.models import (
+    CorCleanupStatus,
     JoinRequest,
     Membership,
     MembershipRole,
     MembershipStatus,
     RequestStatus,
     Server,
+    ServerRequest,
 )
+from apps.servers.services.cor_cleanup import CorCleanupOutcome
 from apps.servers.services.server_deletion import delete_server
 
 User = get_user_model()
+
+
+def _wait_for_postgres_lock(pid, timeout=10):
+    deadline = monotonic() + timeout
+    while monotonic() < deadline:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT wait_event_type FROM pg_stat_activity WHERE pid = %s",
+                [pid],
+            )
+            row = cursor.fetchone()
+        if row and row[0] == "Lock":
+            return
+        sleep(0.02)
+    raise AssertionError("Worker did not block on a PostgreSQL row lock.")
 
 
 class AdminServerDeletionTests(TestCase):
@@ -229,3 +252,128 @@ class AdminServerDeletionTests(TestCase):
         join_request.refresh_from_db()
         self.assertEqual(join_request.status, RequestStatus.REJECTED)
         self.assertEqual(join_request.reviewed_by, self.admin)
+
+    def test_deletion_persists_cleanup_eligibility_only_for_final_requests(self):
+        final_join = JoinRequest.objects.create(
+            user=self.admin,
+            server=self.server,
+            student_number="20260011",
+            status=RequestStatus.APPROVED,
+            cor_file="fs:11111111111111111111111111111111.pdf",
+        )
+        pending_student = User.objects.create_user(
+            email="pending-cor@example.com",
+            password="TestPassword123",
+            full_name="Pending CoR Student",
+            is_email_verified=True,
+        )
+        pending_join = JoinRequest.objects.create(
+            user=pending_student,
+            server=self.server,
+            student_number="20260012",
+            status=RequestStatus.PENDING,
+            cor_file="fs:22222222222222222222222222222222.pdf",
+        )
+        final_server_request = ServerRequest.objects.create(
+            requester=self.admin,
+            proposed_name=self.server.name,
+            status=RequestStatus.APPROVED,
+            cor_file="fs:33333333333333333333333333333333.pdf",
+            created_server=self.server,
+        )
+        cleanup_states = []
+
+        def capture_eligible_request(request_obj):
+            request_obj.refresh_from_db()
+            cleanup_states.append(
+                (type(request_obj), request_obj.pk, request_obj.cor_cleanup_status)
+            )
+            return CorCleanupOutcome.STORAGE_FAILED_RETRYABLE
+
+        with patch(
+            "apps.servers.services.server_deletion.attempt_cor_cleanup",
+            side_effect=capture_eligible_request,
+        ):
+            delete_server(
+                server_id=self.server.pk,
+                actor=self.admin,
+                reason="Persist cleanup retry state.",
+            )
+
+        final_join.refresh_from_db()
+        final_server_request.refresh_from_db()
+        pending_join.refresh_from_db()
+        self.assertEqual(final_join.cor_cleanup_status, CorCleanupStatus.PENDING)
+        self.assertEqual(
+            final_server_request.cor_cleanup_status,
+            CorCleanupStatus.PENDING,
+        )
+        self.assertEqual(pending_join.status, RequestStatus.REJECTED)
+        self.assertEqual(
+            pending_join.cor_cleanup_status,
+            CorCleanupStatus.NOT_REQUIRED,
+        )
+        self.assertEqual(
+            cleanup_states,
+            [
+                (JoinRequest, final_join.pk, CorCleanupStatus.PENDING),
+                (
+                    ServerRequest,
+                    final_server_request.pk,
+                    CorCleanupStatus.PENDING,
+                ),
+            ],
+        )
+
+
+@skipUnless(
+    connection.vendor == "postgresql",
+    "PostgreSQL row-lock concurrency is not verified on this database.",
+)
+class ServerDeletionAuthorizationRaceTests(TransactionTestCase):
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            email="delete-race-admin@example.com",
+            password="TestPassword123",
+            full_name="Delete Race Admin",
+            is_staff=True,
+            is_email_verified=True,
+        )
+        self.server = Server.objects.create(
+            name="Delete Authorization Race",
+            slug="delete-authorization-race",
+        )
+
+    def test_admin_revocation_wins_before_server_deletion(self):
+        worker_pid = Queue()
+
+        def delete_as_admin():
+            connections.close_all()
+            try:
+                with connections["default"].cursor() as cursor:
+                    cursor.execute("SELECT pg_backend_pid()")
+                    worker_pid.put(cursor.fetchone()[0])
+                actor = User.objects.get(pk=self.admin.pk)
+                try:
+                    delete_server(
+                        server_id=self.server.pk,
+                        actor=actor,
+                        reason="Concurrent authorization revocation.",
+                    )
+                except PermissionDenied:
+                    return "denied"
+                return "deleted"
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            with transaction.atomic():
+                User.objects.select_for_update().get(pk=self.admin.pk)
+                future = executor.submit(delete_as_admin)
+                _wait_for_postgres_lock(worker_pid.get(timeout=10))
+                User.objects.filter(pk=self.admin.pk).update(is_staff=False)
+
+            self.assertEqual(future.result(timeout=30), "denied")
+
+        self.server.refresh_from_db()
+        self.assertTrue(self.server.is_active)

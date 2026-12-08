@@ -25,36 +25,53 @@ def _invalidate_db_sessions_for_user(user_id):
     except ImportError:
         return
 
-    try:
-        for session in Session.objects.iterator():
-            session_data = session.get_decoded()
-            if str(session_data.get("_auth_user_id")) == str(user_id):
-                session.delete()
-    except Exception:
-        logger.warning(
-            "Best-effort session sweep failed for user_id=%s; durable "
-            "session_auth_version invalidation remains in effect.",
-            user_id,
-            exc_info=True,
-        )
+    for session in Session.objects.iterator():
+        session_data = session.get_decoded()
+        if str(session_data.get("_auth_user_id")) == str(user_id):
+            session.delete()
 
 
-def _require_platform_admin(user, *, db_alias, lock=False):
-    """Authorize a platform administrator.
-
-    When ``lock`` is True the actor row is locked for update so concurrent
-    staff-status changes cannot race past the check.
-    """
+def _lock_active_platform_admins(*, db_alias):
+    """Lock the active admin roster in a consistent order."""
     User = get_user_model()
-    qs = User.objects.using(db_alias).filter(
-        pk=user.pk,
-        is_active=True,
-        is_staff=True,
-    )
-    if lock:
-        qs = qs.select_for_update()
-    if not qs.exists():
+    return {
+        admin.pk: admin
+        for admin in (
+            User.objects.using(db_alias)
+            .select_for_update()
+            .filter(
+                is_active=True,
+                is_staff=True,
+            )
+            .order_by("pk")
+        )
+    }
+
+
+def _require_platform_admin(user, *, active_admins):
+    if user.pk not in active_admins:
         raise PermissionDenied
+
+
+def _lock_account(*, user_id, actor_id, db_alias):
+    User = get_user_model()
+    locked = {
+        user.pk: user
+        for user in (
+            User.objects.using(db_alias)
+            .select_for_update()
+            .filter(pk__in=sorted({actor_id, user_id}))
+            .order_by("pk")
+        )
+    }
+    if user_id not in locked:
+        raise User.DoesNotExist(
+            f"User matching query does not exist: pk={user_id}"
+        )
+    actor_row = locked.get(actor_id)
+    if actor_row is None or not actor_row.is_active or not actor_row.is_staff:
+        raise PermissionDenied
+    return locked[user_id]
 
 
 def deactivate_account(*, user_id, actor, reason):
@@ -75,24 +92,15 @@ def deactivate_account(*, user_id, actor, reason):
         raise ValidationError("A reason is required.")
 
     with transaction.atomic(using=db_alias):
-        # Revalidate actor authorization inside the transaction with a row lock.
-        _require_platform_admin(actor, db_alias=db_alias, lock=True)
-
-        # Lock order: lock lower pk first to avoid deadlocks when two admins
-        # deactivate each other concurrently.
-        ids = sorted({actor.pk, user_id})
-        locked = {
-            u.pk: u
-            for u in User.objects.using(db_alias)
-            .select_for_update()
-            .filter(pk__in=ids)
-        }
-        if user_id not in locked:
-            # Preserve ORM semantics so the admin view can return 404.
-            raise User.DoesNotExist(
-                f"User matching query does not exist: pk={user_id}"
-            )
-        user = locked[user_id]
+        # Serialize account administration and last-admin checks on one
+        # consistently ordered set of active admin rows.
+        active_admins = _lock_active_platform_admins(db_alias=db_alias)
+        _require_platform_admin(actor, active_admins=active_admins)
+        user = _lock_account(
+            user_id=user_id,
+            actor_id=actor.pk,
+            db_alias=db_alias,
+        )
 
         if not user.is_active:
             raise ValidationError("This account is already deactivated.")
@@ -100,24 +108,11 @@ def deactivate_account(*, user_id, actor, reason):
         if user.pk == actor.pk:
             raise ValidationError("You cannot deactivate your own account.")
 
-        # Re-check actor still holds staff after both rows are locked.
-        actor_row = locked.get(actor.pk)
-        if actor_row is None or not actor_row.is_active or not actor_row.is_staff:
-            raise PermissionDenied
-
         # Prevent removal of the last active platform administrator.
-        if user.is_staff:
-            other_active_admins = (
-                User.objects.using(db_alias)
-                .select_for_update()
-                .filter(is_active=True, is_staff=True)
-                .exclude(pk=user.pk)
-                .count()
+        if user.pk in active_admins and len(active_admins) <= 1:
+            raise ValidationError(
+                "Cannot deactivate the last active platform administrator."
             )
-            if other_active_admins < 1:
-                raise ValidationError(
-                    "Cannot deactivate the last active platform administrator."
-                )
 
         user.is_active = False
         user.session_auth_version = F("session_auth_version") + 1
@@ -143,7 +138,7 @@ def deactivate_account(*, user_id, actor, reason):
             "Session sweep raised after committed deactivation for user_id=%s; "
             "session_auth_version invalidation remains in effect.",
             user.pk,
-            exp_info=True,
+            exc_info=True,
         )
     return user
 
@@ -162,12 +157,12 @@ def restore_account(*, user_id, actor, reason):
         raise ValidationError("A reason is required.")
 
     with transaction.atomic(using=db_alias):
-        _require_platform_admin(actor, db_alias=db_alias, lock=True)
-
-        user = (
-            User.objects.using(db_alias)
-            .select_for_update()
-            .get(pk=user_id)
+        active_admins = _lock_active_platform_admins(db_alias=db_alias)
+        _require_platform_admin(actor, active_admins=active_admins)
+        user = _lock_account(
+            user_id=user_id,
+            actor_id=actor.pk,
+            db_alias=db_alias,
         )
 
         if user.is_active:
