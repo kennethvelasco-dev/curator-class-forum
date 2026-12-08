@@ -10,7 +10,7 @@
     <p><a href="{% url 'moderation:audit_log' server.pk %}">Review audit log</a></p>
     {% endif %}
     {% for report in reports %}
-    <article class="thread-card">
+    <article class="thread-card" id="report-{{ report.id }}">
         <h2>{{ report.reason }}</h2>
         <p>{{ report.target_label }}: {{ report.target_title }}</p>
         <p>Reported {{ report.created_at|date:"M d, Y - h:i A" }}</p>
@@ -23,11 +23,111 @@
         <p><a href="{% url 'moderation:decide_report' report.id %}">Review report</a></p>
         {% endif %}
         {% if can_view_authorship and report.is_anonymous_reply %}
-        <p><a href="{% url 'moderation:view_authorship' report.id %}">View authorship</a></p>
+        <p>
+            <button
+                type="button"
+                class="button authorship-reveal-trigger"
+                data-report-id="{{ report.id }}"
+                data-form-action="{% url 'moderation:view_authorship' report.id %}"
+            >
+                Reveal identity
+            </button>
+            <a class="muted" href="{% url 'moderation:view_authorship' report.id %}">Open full form</a>
+        </p>
         {% endif %}
     </article>
     {% empty %}
     <p class="muted">No content reports have been filed.</p>
     {% endfor %}
 </section>
+
+{% if can_view_authorship %}
+<dialog id="authorship-reveal-modal" class="authorship-modal">
+    <form method="post" id="authorship-reveal-modal-form" class="account-form" novalidate>
+        {% csrf_token %}
+        <h2>Justify identity reveal</h2>
+        <p>Provide a non-empty justification. This action is audited and the author is notified.</p>
+        <input type="hidden" name="submission_key" id="authorship-modal-submission-key" value="">
+        <div class="form-field">
+            <label for="authorship-modal-reason">Justification</label>
+            <textarea
+                id="authorship-modal-reason"
+                name="reason"
+                rows="5"
+                maxlength="2000"
+                required
+                minlength="1"
+            ></textarea>
+            <p class="form-error" id="authorship-modal-reason-error" hidden></p>
+        </div>
+        <div class="form-actions">
+            <button type="submit" class="button">Record and reveal</button>
+            <button type="button" class="button button-secondary" id="authorship-modal-cancel">Cancel</button>
+        </div>
+    </form>
+</dialog>
+<script>
+(function () {
+    var modal = document.getElementById("authorship-reveal-modal");
+    var form = document.getElementById("authorship-reveal-modal-form");
+    var reason = document.getElementById("authorship-modal-reason");
+    var reasonError = document.getElementById("authorship-modal-reason-error");
+    var keyInput = document.getElementById("authorship-modal-submission-key");
+    var cancel = document.getElementById("authorship-modal-cancel");
+    if (!modal || !form || !reason || !keyInput) return;
+
+    function uuid4() {
+        if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+        return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, function (c) {
+            var r = (Math.random() * 16) | 0;
+            var v = c === "x" ? r : (r & 0x3) | 0x8;
+            return v.toString(16);
+        });
+    }
+
+    function openModal(action) {
+        form.setAttribute("action", action);
+        keyInput.value = uuid4();
+        reason.value = "";
+        reasonError.hidden = true;
+        reasonError.textContent = "";
+        if (typeof modal.showModal === "function") {
+            modal.showModal();
+        } else {
+            modal.setAttribute("open", "open");
+        }
+        reason.focus();
+    }
+
+    function closeModal() {
+        if (typeof modal.close === "function") {
+            modal.close();
+        } else {
+            modal.removeAttribute("open");
+        }
+    }
+
+    document.querySelectorAll(".authorship-reveal-trigger").forEach(function (button) {
+        button.addEventListener("click", function () {
+            openModal(button.getAttribute("data-form-action"));
+        });
+    });
+
+    cancel.addEventListener("click", function (event) {
+        event.preventDefault();
+        closeModal();
+    });
+
+    form.addEventListener("submit", function (event) {
+        var value = (reason.value || "").replace(/^\s+|\s+$/g, "");
+        if (!value) {
+            event.preventDefault();
+            reasonError.textContent = "A non-empty justification is required.";
+            reasonError.hidden = false;
+            reason.focus();
+        }
+    });
+})();
+</script>
+{% endif %}
 {% endblock %}
