@@ -240,7 +240,7 @@ class ModerationNotificationTests(TestCase):
 
         self.assertEqual(
             identity,
-            {"name": "Anonymous Author", "section": "CS-1A"},
+            {"name": "Anonymous Author", "student_number": "", "section": "CS-1A"},
         )
         self.assertEqual(audit.action, AuditAction.AUTHORSHIP_VIEWED)
         self.assertEqual(audit.actor, self.admin)
