@@ -29,6 +29,9 @@
                 class="button authorship-reveal-trigger"
                 data-report-id="{{ report.id }}"
                 data-form-action="{% url 'moderation:view_authorship' report.id %}"
+                {% if admin_authority_reports %}
+                    data-authority-reports='{{ admin_authority_reports|json_script:"authorship-authority-reports" }}'
+                {% endif %}
             >
                 Reveal identity
             </button>
@@ -48,6 +51,22 @@
         <h2>Justify identity reveal</h2>
         <p>Provide a non-empty justification. This action is audited and the author is notified.</p>
         <input type="hidden" name="submission_key" id="authorship-modal-submission-key" value="">
+        {% if admin_authority_reports %}
+        <div class="form-field">
+            <label for="authorship-modal-authority-report">Abuse-of-authority report</label>
+            <select
+                id="authorship-modal-authority-report"
+                name="authority_report"
+                required
+            >
+                <option value="">-- Select a report --</option>
+                {% for ar in admin_authority_reports %}
+                <option value="{{ ar.id }}">{{ ar.description|truncatechars:80 }}</option>
+                {% endfor %}
+            </select>
+            <p class="form-error" id="authorship-modal-authority-report-error" hidden></p>
+        </div>
+        {% endif %}
         <div class="form-field">
             <label for="authorship-modal-reason">Justification</label>
             <textarea
@@ -57,6 +76,8 @@
                 maxlength="2000"
                 required
                 minlength="1"
+                aria-describedby="authorship-modal-reason-error"
+                aria-invalid="false"
             ></textarea>
             <p class="form-error" id="authorship-modal-reason-error" hidden></p>
         </div>
@@ -74,6 +95,17 @@
     var reasonError = document.getElementById("authorship-modal-reason-error");
     var keyInput = document.getElementById("authorship-modal-submission-key");
     var cancel = document.getElementById("authorship-modal-cancel");
+    var authorityReportSelect = document.getElementById("authorship-modal-authority-report");
+    var authorityReportError = document.getElementById("authorship-modal-authority-report-error");
+    var cachedAuthorityReports = [];
+    var scriptEl = document.getElementById("authorship-authority-reports");
+    if (scriptEl && scriptEl.textContent) {
+        try {
+            cachedAuthorityReports = JSON.parse(scriptEl.textContent);
+        } catch (e) {
+            cachedAuthorityReports = [];
+        }
+    }
     if (!modal || !form || !reason || !keyInput) return;
 
     function uuid4() {
@@ -85,12 +117,21 @@
         });
     }
 
-    function openModal(action) {
+    function openModal(action, button) {
         form.setAttribute("action", action);
         keyInput.value = uuid4();
         reason.value = "";
         reasonError.hidden = true;
         reasonError.textContent = "";
+        reason.setAttribute("aria-invalid", "false");
+        reason.removeAttribute("aria-describedby");
+        if (authorityReportSelect) {
+            authorityReportSelect.value = "";
+            authorityReportError.hidden = true;
+            authorityReportError.textContent = "";
+            authorityReportSelect.removeAttribute("aria-invalid");
+            authorityReportSelect.removeAttribute("aria-describedby");
+        }
         if (typeof modal.showModal === "function") {
             modal.showModal();
         } else {
@@ -109,7 +150,7 @@
 
     document.querySelectorAll(".authorship-reveal-trigger").forEach(function (button) {
         button.addEventListener("click", function () {
-            openModal(button.getAttribute("data-form-action"));
+            openModal(button.getAttribute("data-form-action"), button);
         });
     });
 
@@ -119,14 +160,54 @@
     });
 
     form.addEventListener("submit", function (event) {
-        var value = (reason.value || "").replace(/^\s+|\s+$/g, "");
-        if (!value) {
+        var reasonValue = (reason.value || "").replace(/^\s+|\s+$/g, "");
+        var authorityReportValid = true;
+        if (authorityReportSelect) {
+            if (!authorityReportSelect.value) {
+                event.preventDefault();
+                authorityReportError.textContent = "An abuse-of-authority report is required.";
+                authorityReportError.hidden = false;
+                authorityReportSelect.setAttribute("aria-invalid", "true");
+                authorityReportSelect.setAttribute("aria-describedby", "authorship-modal-authority-report-error");
+                authorityReportValid = false;
+            } else {
+                authorityReportError.hidden = true;
+                authorityReportError.textContent = "";
+                authorityReportSelect.removeAttribute("aria-invalid");
+                authorityReportSelect.removeAttribute("aria-describedby");
+            }
+        }
+        if (!reasonValue) {
             event.preventDefault();
             reasonError.textContent = "A non-empty justification is required.";
             reasonError.hidden = false;
-            reason.focus();
+            reason.setAttribute("aria-invalid", "true");
+            reason.setAttribute("aria-describedby", "authorship-modal-reason-error");
+        } else if (!authorityReportValid) {
+            // authority report validation already handled
         }
     });
+
+    reason.addEventListener("input", function () {
+        var value = (reason.value || "").replace(/^\s+|\s+$/g, "");
+        if (value) {
+            reasonError.hidden = true;
+            reasonError.textContent = "";
+            reason.removeAttribute("aria-invalid");
+            reason.removeAttribute("aria-describedby");
+        }
+    });
+
+    if (authorityReportSelect) {
+        authorityReportSelect.addEventListener("change", function () {
+            if (authorityReportSelect.value) {
+                authorityReportError.hidden = true;
+                authorityReportError.textContent = "";
+                authorityReportSelect.removeAttribute("aria-invalid");
+                authorityReportSelect.removeAttribute("aria-describedby");
+            }
+        });
+    }
 })();
 </script>
 {% endif %}

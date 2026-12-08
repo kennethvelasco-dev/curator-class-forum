@@ -7,11 +7,22 @@ platform staff for inspection; records are registered as read-only here.
 
 from django.contrib import admin
 
+from apps.accounts.decorators import is_platform_admin
 from apps.moderation.models import (
     AbuseOfAuthorityReport,
     ContentReport,
     ModerationAuditLog,
 )
+
+
+def _is_authorized_admin(request):
+    """Check if user is an authorized platform administrator."""
+    return bool(
+        request.user
+        and request.user.is_active
+        and request.user.is_staff
+        and is_platform_admin(request.user)
+    )
 
 
 @admin.register(ContentReport)
@@ -42,6 +53,9 @@ class ContentReportAdmin(admin.ModelAdmin):
     def has_delete_permission(self, request, obj=None):
         return False
 
+    def has_view_permission(self, request, obj=None):
+        return _is_authorized_admin(request)
+
 
 @admin.register(AbuseOfAuthorityReport)
 class AbuseOfAuthorityReportAdmin(admin.ModelAdmin):
@@ -62,6 +76,9 @@ class AbuseOfAuthorityReportAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+    def has_view_permission(self, request, obj=None):
+        return _is_authorized_admin(request)
 
 
 @admin.register(ModerationAuditLog)
@@ -92,3 +109,6 @@ class ModerationAuditLogAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+    def has_view_permission(self, request, obj=None):
+        return _is_authorized_admin(request)

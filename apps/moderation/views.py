@@ -154,6 +154,13 @@ def report_queue(request, server_id):
                 ),
             }
         )
+    admin_authority_reports = None
+    if is_admin:
+        admin_authority_reports = list(
+            AbuseOfAuthorityReport.objects.filter(server=server)
+            .order_by("created_at", "pk")
+            .values("id", "description")
+        )
     return render(
         request,
         "moderation/report_queue.html",
@@ -170,6 +177,7 @@ def report_queue(request, server_id):
             ).exists(),
             "can_view_audit_log": is_admin
             or is_active_president_of_server(request.user, server),
+            "admin_authority_reports": admin_authority_reports,
         },
     )
 

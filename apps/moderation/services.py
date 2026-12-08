@@ -229,31 +229,6 @@ def decide_content_report(*, report_id, actor, outcome, reason):
     return report
 
 
-def _resolve_student_number(*, user_id, server_id, db_alias):
-    """Return the latest approved join-request student number for this server.
-
-    Student numbers are collected during join verification and are not stored on
-    Membership. If none is available, return an empty string rather than inventing
-    a value or leaking unrelated server data.
-    """
-    from apps.servers.models import JoinRequest, RequestStatus
-
-    value = (
-        JoinRequest.objects.using(db_alias)
-        .filter(
-            user_id=user_id,
-            server_id=server_id,
-            status=RequestStatus.APPROVED,
-        )
-        .order_by("-reviewed_at", "-pk")
-        .values_list("student_number", flat=True)
-        .first()
-    )
-    if not value:
-        return ""
-    return str(value).strip()
-
-
 def record_authorship_view(
     *,
     report_id,
@@ -353,11 +328,6 @@ def record_authorship_view(
         notify_authorship_view(audit=audit)
         identity = {
             "name": reply.author.full_name,
-            "student_number": _resolve_student_number(
-                user_id=reply.author_id,
-                server_id=server.pk,
-                db_alias=db_alias,
-            ),
-            "section": server.section,
+            "section": server.section or "",
         }
     return audit, identity

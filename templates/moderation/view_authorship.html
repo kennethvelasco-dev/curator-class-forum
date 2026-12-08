@@ -11,10 +11,8 @@
     <dl class="identity-reveal">
         <dt>Full name</dt>
         <dd>{{ identity.name }}</dd>
-        <dt>Student number</dt>
-        <dd>{% if identity.student_number %}{{ identity.student_number }}{% else %}<span class="muted">Not on file for this server</span>{% endif %}</dd>
         <dt>Section</dt>
-        <dd>{{ identity.section }}</dd>
+        <dd>{{ identity.section|default:"Not provided" }}</dd>
     </dl>
     <p><a href="{% url 'moderation:report_queue' server.pk %}">Back to reported content</a></p>
     {% else %}
@@ -38,20 +36,42 @@
     (function () {
         var form = document.getElementById("authorship-view-form");
         if (!form) return;
+        var reason = form.querySelector('[name="reason"]');
+        if (!reason) return;
+        var reasonError = document.getElementById("authorship-reason-error");
+        if (!reasonError) {
+            reasonError = document.createElement("p");
+            reasonError.id = "authorship-reason-error";
+            reasonError.className = "form-error";
+            reason.parentNode.appendChild(reasonError);
+        }
+        function setInvalid(invalid, message) {
+            if (invalid) {
+                reason.setAttribute("aria-invalid", "true");
+                reason.setAttribute("aria-describedby", "authorship-reason-error");
+                reasonError.textContent = message;
+                reasonError.hidden = false;
+            } else {
+                reason.removeAttribute("aria-invalid");
+                reason.removeAttribute("aria-describedby");
+                reasonError.textContent = "";
+                reasonError.hidden = true;
+            }
+        }
         form.addEventListener("submit", function (event) {
-            var reason = form.querySelector('[name="reason"]');
-            if (!reason) return;
             var value = (reason.value || "").replace(/^\s+|\s+$/g, "");
             if (!value) {
                 event.preventDefault();
+                setInvalid(true, "A non-empty justification is required.");
                 reason.focus();
-                var existing = form.querySelector(".client-reason-error");
-                if (!existing) {
-                    existing = document.createElement("p");
-                    existing.className = "form-error client-reason-error";
-                    existing.textContent = "A non-empty justification is required.";
-                    reason.parentNode.appendChild(existing);
-                }
+            } else {
+                setInvalid(false, "");
+            }
+        });
+        reason.addEventListener("input", function () {
+            var value = (reason.value || "").replace(/^\s+|\s+$/g, "");
+            if (value) {
+                setInvalid(false, "");
             }
         });
     })();
