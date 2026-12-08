@@ -18,6 +18,19 @@ from apps.notifications.services import notify_reply_created
 from apps.servers.models import Server
 
 
+class ServerPublicationRaceError(ValidationError):
+    """Raised when a publication races with server logical deletion.
+
+    This is a distinct error from ordinary validation failures so views can
+    return 404 for the race condition while preserving other validation handling.
+    """
+
+    def __init__(self):
+        super().__init__(
+            {"server": "This server is no longer active; content cannot be published."}
+        )
+
+
 def publish_post(post, *, author, is_anonymous, submission_key=None):
     """Save a Thread or Reply authored by ``author`` and return it.
 
@@ -43,9 +56,7 @@ def publish_post(post, *, author, is_anonymous, submission_key=None):
                 .get(pk=post.thread_id)
             )
             if post.thread.channel.server_id != server.pk:
-                raise ValidationError(
-                    {"server": "This thread no longer belongs to this server."}
-                )
+                raise ServerPublicationRaceError()
             if submission_key is not None:
                 existing = Reply.objects.filter(
                     thread_id=post.thread_id,
@@ -57,14 +68,7 @@ def publish_post(post, *, author, is_anonymous, submission_key=None):
                 post.submission_key = submission_key
 
         if not server.is_active:
-            raise ValidationError(
-                {
-                    "server": (
-                        "This server is no longer active; "
-                        "content cannot be published."
-                    )
-                }
-            )
+            raise ServerPublicationRaceError()
 
         post.author = author
         post.is_anonymous = bool(is_anonymous)
