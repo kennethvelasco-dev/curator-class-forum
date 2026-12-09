@@ -2,12 +2,14 @@
 
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import connection, transaction
 from django.core.paginator import Paginator
 from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 
-from apps.accounts.decorators import is_platform_admin, verified_required
+from apps.accounts.decorators import admin_required, is_platform_admin, verified_required
+from apps.moderation.audit import audit_log_queryset, build_audit_display_rows
 from apps.discussions.models import Reply, Thread
 from apps.moderation.forms import (
     AbuseOfAuthorityReportForm,
@@ -17,6 +19,7 @@ from apps.moderation.forms import (
 )
 from apps.moderation.models import (
     AbuseOfAuthorityReport,
+    AuditAction,
     ContentReport,
     ModerationAuditLog,
 )
@@ -196,30 +199,97 @@ def report_queue(request, server_id):
 @verified_required
 @require_http_methods(["GET"])
 def audit_log(request, server_id):
-    server = get_object_or_404(Server, pk=server_id)
+    """Server-scoped audit log for the active President (or scoped Platform Admin).
+
+    President authorization is revalidated under Server → Membership locks
+    matching transfer_presidency / change_member_role. SQLite does not provide
+    multi-connection row-lock isolation for select_for_update.
+    """
     if not request.user.is_active:
         raise PermissionDenied
 
-    if is_platform_admin(request.user):
-        if not AbuseOfAuthorityReport.objects.filter(server=server).exists():
-            raise PermissionDenied
-    elif not is_active_president_of_server(request.user, server):
-        raise PermissionDenied
+    action = (request.GET.get("action") or "").strip()
+    admin = is_platform_admin(request.user)
 
-    audit_page = Paginator(
-        ModerationAuditLog.objects.filter(server=server).select_related(
-            "actor",
-            "thread",
-            "reply__thread",
-        ),
-        50,
-    ).get_page(request.GET.get("page"))
+    with transaction.atomic():
+        server = Server.objects.select_for_update().filter(pk=server_id).first()
+        if server is None:
+            raise PermissionDenied
+
+        if admin:
+            if not AbuseOfAuthorityReport.objects.filter(server=server).exists():
+                raise PermissionDenied
+        else:
+            membership_qs = Membership.objects
+            if getattr(connection.features, "has_select_for_update_of", False):
+                membership_qs = membership_qs.select_for_update(of=("self",))
+            else:
+                membership_qs = membership_qs.select_for_update()
+            if not membership_qs.filter(
+                user_id=request.user.pk,
+                server_id=server.pk,
+                role=MembershipRole.PRESIDENT,
+                status=MembershipStatus.ACTIVE,
+            ).exists():
+                raise PermissionDenied
+
+        queryset = audit_log_queryset(server=server, action=action or None)
+        audit_page = Paginator(queryset, 50).get_page(request.GET.get("page"))
+        object_list = list(audit_page.object_list)
+
+    entries = build_audit_display_rows(
+        object_list,
+        global_feed=False,
+        include_titles=True,
+    )
     return render(
         request,
         "moderation/audit_log.html",
         {
             "server": server,
             "audit_page": audit_page,
+            "entries": entries,
+            "action_filter": action if action in AuditAction.values else "",
+            "action_choices": AuditAction.choices,
+            "is_global_feed": False,
+        },
+    )
+
+
+@never_cache
+@admin_required
+@require_http_methods(["GET"])
+def admin_audit_log(request):
+    """Platform Admin audit feed (metadata only).
+
+    Platform events always; server events only for abuse-reported servers
+    (FR-026 / UC-07 alignment).
+    """
+    action = (request.GET.get("action") or "").strip()
+    reported_server_ids = list(
+        AbuseOfAuthorityReport.objects.values_list("server_id", flat=True).distinct()
+    )
+    queryset = audit_log_queryset(
+        server=None,
+        action=action or None,
+        admin_scoped=True,
+        reported_server_ids=reported_server_ids,
+    )
+    audit_page = Paginator(queryset, 50).get_page(request.GET.get("page"))
+    entries = build_audit_display_rows(
+        audit_page.object_list,
+        global_feed=True,
+        include_titles=False,
+    )
+    return render(
+        request,
+        "moderation/admin_audit_log.html",
+        {
+            "audit_page": audit_page,
+            "entries": entries,
+            "action_filter": action if action in AuditAction.values else "",
+            "action_choices": AuditAction.choices,
+            "is_global_feed": True,
         },
     )
 

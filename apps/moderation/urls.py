@@ -25,6 +25,11 @@ urlpatterns = [
         name="audit_log",
     ),
     path(
+        "audit-log/",
+        views.admin_audit_log,
+        name="admin_audit_log",
+    ),
+    path(
         "reports/<int:report_id>/decide/",
         views.decide_report,
         name="decide_report",
