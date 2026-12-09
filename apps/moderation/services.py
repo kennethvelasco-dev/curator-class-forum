@@ -328,6 +328,6 @@ def record_authorship_view(
         notify_authorship_view(audit=audit)
         identity = {
             "name": reply.author.full_name,
-            "section": server.section,
+            "section": server.section or "",
         }
     return audit, identity
