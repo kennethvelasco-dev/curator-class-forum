@@ -23,6 +23,8 @@ _ACCOUNT_EVENT_KEY_RE = re.compile(
     r"(?P<token>[0-9a-fA-F-]{36})$"
 )
 
+_SERVER_DELETED_EVENT_KEY_RE = re.compile(r"^server-deleted:(?P<server_id>\d+)$")
+
 _ACCOUNT_ACTIONS = frozenset(
     {
         AuditAction.ACCOUNT_DEACTIVATED,
@@ -73,13 +75,53 @@ def parse_account_event_user_id(event_key: str, *, action: str | None = None) ->
         return None
 
 
-def audit_log_queryset(*, server=None, action: str | None = None):
+def parse_server_deleted_event_server_id(event_key: str) -> int | None:
+    """Return the server pk encoded in a PR #98 server-deleted event_key."""
+    if not isinstance(event_key, str) or not event_key:
+        return None
+    match = _SERVER_DELETED_EVENT_KEY_RE.fullmatch(event_key.strip())
+    if match is None:
+        return None
+    try:
+        return int(match.group("server_id"))
+    except (TypeError, ValueError):
+        return None
+
+
+# Account lifecycle events are the only genuine platform-level audit rows.
+# They are written with server=None by PR #98 account services. Server-deletion
+# rows may also have server_id NULL after SET_NULL; those remain server-scoped
+# and must be classified via the production event_key format.
+_PLATFORM_ACTIONS = frozenset(
+    {
+        AuditAction.ACCOUNT_DEACTIVATED,
+        AuditAction.ACCOUNT_RESTORED,
+    }
+)
+
+
+def audit_log_queryset(
+    *,
+    server=None,
+    action: str | None = None,
+    admin_scoped: bool = False,
+    reported_server_ids=None,
+):
     """Return a filtered, ordered ModerationAuditLog queryset.
 
-    ``server=None`` selects the global (all-servers + platform) feed.
-    ``action`` must be a valid AuditAction value when provided; invalid values
-    are ignored so callers can pass raw query strings safely.
+    ``server=None`` selects a multi-server feed. When ``admin_scoped`` is True:
+
+    - Genuine platform events (account deactivate/restore with null server_id) are always included.
+    - Rows whose live ``server_id`` is in ``reported_server_ids`` are included.
+    - ``SERVER_DELETED`` rows with a null FK are included only when the
+      production event_key ``server-deleted:<id>`` recovers an id in the
+      reported set.
+    - Any other null-server or unrecoverable identity fails closed (excluded).
+
+    NULL ``server_id`` is never treated as "platform" by itself.
     """
+    from django.db.models import Q
+
     qs = ModerationAuditLog.objects.select_related(
         "actor",
         "server",
@@ -90,6 +132,23 @@ def audit_log_queryset(*, server=None, action: str | None = None):
 
     if server is not None:
         qs = qs.filter(server_id=server.pk)
+    elif admin_scoped:
+        reported_ids = [int(x) for x in (reported_server_ids or []) if x is not None]
+        # Platform classification requires both the account-lifecycle action and a
+        # null server FK. A non-null server association is never treated as platform
+        # solely because of the action value.
+        platform_q = Q(action__in=_PLATFORM_ACTIONS, server_id__isnull=True)
+        if reported_ids:
+            live_reported_q = Q(server_id__in=reported_ids)
+            deleted_reported_keys = [f"server-deleted:{sid}" for sid in reported_ids]
+            deleted_reported_q = Q(
+                action=AuditAction.SERVER_DELETED,
+                server_id__isnull=True,
+                event_key__in=deleted_reported_keys,
+            )
+            qs = qs.filter(platform_q | live_reported_q | deleted_reported_q)
+        else:
+            qs = qs.filter(platform_q)
 
     if action:
         valid = {choice for choice, _ in AuditAction.choices}
@@ -111,23 +170,29 @@ def _actor_label(entry) -> str:
 
 
 def _scope_label(entry, *, global_feed: bool) -> str:
-    if entry.server_id is None:
+    if entry.action in _PLATFORM_ACTIONS and entry.server_id is None:
         return "Platform"
-    if global_feed:
-        server = entry.server
-        if server is None:
-            return "Server no longer available"
+    if not global_feed:
+        return ""
+    server = entry.server
+    if server is not None:
         name = (server.name or "").strip()
-        return name or f"Server #{entry.server_id}"
-    return ""
+        return name or f"Server #{server.pk}"
+    recovered = parse_server_deleted_event_server_id(entry.event_key)
+    if recovered is not None:
+        return f"Server #{recovered} (deleted)"
+    if entry.server_id is not None:
+        return f"Server #{entry.server_id}"
+    return "Server identity unavailable"
 
 
 def _content_target_label(entry, *, include_titles: bool) -> str:
+    """Build a target label that always retains the content primary key."""
     if entry.thread_id is not None:
         if include_titles and entry.thread is not None:
             title = (entry.thread.title or "").strip()
             if title:
-                return f"Thread: {title}"
+                return f"Thread #{entry.thread_id}: {title}"
         return f"Thread #{entry.thread_id}"
     if entry.reply_id is not None:
         if include_titles and entry.reply is not None:
@@ -135,7 +200,7 @@ def _content_target_label(entry, *, include_titles: bool) -> str:
             if thread is not None:
                 title = (thread.title or "").strip()
                 if title:
-                    return f"Reply in: {title}"
+                    return f"Reply #{entry.reply_id} in: {title}"
         return f"Reply #{entry.reply_id}"
     return ""
 
@@ -155,13 +220,17 @@ def _account_target_label(entry, users_by_id: dict) -> str:
 
 
 def _server_deletion_target_label(entry) -> str:
-    if entry.server_id is None:
-        return "Server target unavailable"
+    """Label server-deletion rows; recover id from event_key after SET_NULL."""
     server = entry.server
-    if server is None:
-        return "Server no longer available"
-    name = (server.name or "").strip()
-    return name or f"Server #{entry.server_id}"
+    if server is not None:
+        name = (server.name or "").strip()
+        return name or f"Server #{server.pk}"
+    recovered_id = parse_server_deleted_event_server_id(entry.event_key)
+    if recovered_id is not None:
+        return f"Server #{recovered_id} (deleted)"
+    if entry.server_id is not None:
+        return f"Server #{entry.server_id} (deleted)"
+    return "Server target unavailable"
 
 
 def build_audit_display_rows(entries, *, global_feed: bool = False, include_titles: bool = True):
@@ -183,7 +252,7 @@ def build_audit_display_rows(entries, *, global_feed: bool = False, include_titl
 
     rows = []
     for entry in entries:
-        is_platform_event = entry.server_id is None
+        is_platform_event = entry.action in _PLATFORM_ACTIONS and entry.server_id is None
         if entry.action in _ACCOUNT_ACTIONS:
             target_label = _account_target_label(entry, users_by_id)
         elif entry.action == AuditAction.SERVER_DELETED:

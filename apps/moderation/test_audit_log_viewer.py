@@ -13,8 +13,12 @@ from apps.discussions.models import Reply, Thread
 from apps.moderation.audit import (
     build_audit_display_rows,
     parse_account_event_user_id,
+    parse_server_deleted_event_server_id,
+    _content_target_label,
+    _server_deletion_target_label,
 )
 from apps.moderation.models import (
+    AbuseOfAuthorityReport,
     AuditAction,
     ContentReport,
     ModerationAuditLog,
@@ -68,6 +72,89 @@ class AuditEventKeyParserTests(TestCase):
                 "server-deleted:9",
                 action=AuditAction.SERVER_DELETED,
             )
+        )
+
+    def test_parses_server_deleted_event_key(self):
+        self.assertEqual(parse_server_deleted_event_server_id("server-deleted:42"), 42)
+        self.assertIsNone(parse_server_deleted_event_server_id("server-deleted:abc"))
+        self.assertIsNone(parse_server_deleted_event_server_id(""))
+
+
+class ContentTargetLabelTests(TestCase):
+    def test_thread_label_retains_id_with_title(self):
+        class _Thread:
+            title = "Shared Title"
+
+        class _Entry:
+            thread_id = 11
+            reply_id = None
+            thread = _Thread()
+            reply = None
+
+        self.assertEqual(
+            _content_target_label(_Entry(), include_titles=True),
+            "Thread #11: Shared Title",
+        )
+
+    def test_reply_labels_retain_distinct_ids(self):
+        class _Thread:
+            title = "Shared Title"
+
+        class _Reply:
+            thread = _Thread()
+
+        class _E1:
+            thread_id = None
+            reply_id = 22
+            thread = None
+            reply = _Reply()
+
+        class _E2:
+            thread_id = None
+            reply_id = 23
+            thread = None
+            reply = _Reply()
+
+        a = _content_target_label(_E1(), include_titles=True)
+        b = _content_target_label(_E2(), include_titles=True)
+        self.assertEqual(a, "Reply #22 in: Shared Title")
+        self.assertEqual(b, "Reply #23 in: Shared Title")
+        self.assertNotEqual(a, b)
+
+
+class ServerDeletionTargetLabelTests(TestCase):
+    def test_existing_server_uses_name(self):
+        class _Server:
+            pk = 5
+            name = "Live Server"
+
+        class _Entry:
+            server = _Server()
+            server_id = 5
+            event_key = "server-deleted:5"
+
+        self.assertEqual(_server_deletion_target_label(_Entry()), "Live Server")
+
+    def test_deleted_server_recovers_id(self):
+        class _Entry:
+            server = None
+            server_id = None
+            event_key = "server-deleted:99"
+
+        self.assertEqual(
+            _server_deletion_target_label(_Entry()),
+            "Server #99 (deleted)",
+        )
+
+    def test_malformed_key_unavailable(self):
+        class _Entry:
+            server = None
+            server_id = None
+            event_key = "not-valid"
+
+        self.assertEqual(
+            _server_deletion_target_label(_Entry()),
+            "Server target unavailable",
         )
 
 
@@ -204,6 +291,24 @@ class AuditLogViewerAuthorizationTests(TestCase):
         self.assertContains(response, "Hide spam.")
         self.assertNotContains(response, "Viewer:")
 
+    def test_revoked_president_cannot_read_audit_after_role_change(self):
+        ModerationAuditLog.objects.create(
+            server=self.server_a,
+            actor=self.officer,
+            action=AuditAction.SERVER_DELETED,
+            reason="Sensitive history.",
+            event_key=f"server-deleted-authz:{self.server_a.pk}:{uuid4()}",
+        )
+        Membership.objects.filter(user=self.president_a, server=self.server_a).update(
+            role=MembershipRole.STUDENT
+        )
+        Membership.objects.filter(user=self.officer, server=self.server_a).update(
+            role=MembershipRole.PRESIDENT
+        )
+        self.client.force_login(self.president_a)
+        response = self.client.get(self.server_url)
+        self.assertEqual(response.status_code, 403)
+
 
 class AuditLogViewerContentTests(TestCase):
     def setUp(self):
@@ -225,6 +330,24 @@ class AuditLogViewerContentTests(TestCase):
             password="SecurePassword123!",
             full_name="Target Account",
             is_email_verified=True,
+        )
+        self.recorded_actor = User.objects.create_user(
+            email="actor@example.com",
+            password="SecurePassword123!",
+            full_name="Recorded Actor",
+            is_email_verified=True,
+        )
+        self.anonymous_author = User.objects.create_user(
+            email="anon-author@example.com",
+            password="SecurePassword123!",
+            full_name="Secret Anonymous Author",
+            is_email_verified=True,
+        )
+        self.unreported_server = Server.objects.create(
+            name="Unreported Server",
+            section="3B",
+            slug="unreported-server",
+            created_by=self.president,
         )
         self.server = Server.objects.create(
             name="Audit Server",
@@ -261,11 +384,27 @@ class AuditLogViewerContentTests(TestCase):
             title="Sensitive title",
             body="Body",
         )
+        Membership.objects.create(
+            user=self.anonymous_author,
+            server=self.server,
+            role=MembershipRole.STUDENT,
+            status=MembershipStatus.ACTIVE,
+        )
+        MembershipSubject.objects.create(
+            membership=Membership.objects.get(user=self.anonymous_author, server=self.server),
+            subject_code="CS101",
+        )
         self.reply = Reply.objects.create(
             thread=self.thread,
-            author=self.target_user,
+            author=self.anonymous_author,
             body="Anonymous body",
             is_anonymous=True,
+        )
+        AbuseOfAuthorityReport.objects.create(
+            server=self.server,
+            reporter=self.president,
+            description="Abuse on Audit Server.",
+            submission_key=uuid4(),
         )
         self.report = ContentReport.objects.create(
             server=self.server,
@@ -347,11 +486,12 @@ class AuditLogViewerContentTests(TestCase):
         # Global feed must not expose post titles or authorship identity wording
         self.assertNotIn("Sensitive title", content)
         self.assertNotIn("Anonymous body", content)
+        self.assertNotIn("Secret Anonymous Author", content)
 
     def test_server_feed_shows_actor_not_viewer_and_handles_null_targets(self):
         ModerationAuditLog.objects.create(
             server=self.server,
-            actor=self.president,
+            actor=self.recorded_actor,
             action=AuditAction.SERVER_DELETED,
             reason="Server closed.",
             event_key=f"server-deleted:{self.server.pk}",
@@ -362,8 +502,111 @@ class AuditLogViewerContentTests(TestCase):
         )
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "Actor:")
+        self.assertContains(response, "Recorded Actor")
         self.assertNotContains(response, "Viewer:")
         self.assertContains(response, "Server closed.")
+
+    def test_account_action_with_server_fk_is_not_platform(self):
+        """Account lifecycle actions with a non-null server are not platform events.
+
+        They appear only when the associated server is independently reported.
+        """
+        ModerationAuditLog.objects.create(
+            server=self.unreported_server,
+            actor=self.admin,
+            action=AuditAction.ACCOUNT_DEACTIVATED,
+            reason="Account action on unreported server.",
+            event_key=f"account-deactivated:{self.target_user.pk}:{uuid4()}",
+        )
+        ModerationAuditLog.objects.create(
+            server=self.server,
+            actor=self.admin,
+            action=AuditAction.ACCOUNT_RESTORED,
+            reason="Account action on reported server.",
+            event_key=f"account-restored:{self.target_user.pk}:{uuid4()}",
+        )
+        ModerationAuditLog.objects.create(
+            server=None,
+            actor=self.admin,
+            action=AuditAction.ACCOUNT_DEACTIVATED,
+            reason="Genuine platform account event.",
+            event_key=f"account-deactivated:{self.target_user.pk}:{uuid4()}",
+        )
+
+        self.client.force_login(self.admin)
+        response = self.client.get(reverse("moderation:admin_audit_log"))
+        content = response.content.decode()
+        self.assertIn("Genuine platform account event.", content)
+        self.assertIn("Account action on reported server.", content)
+        self.assertNotIn("Account action on unreported server.", content)
+
+    def test_admin_global_feed_hides_unreported_server_events(self):
+        # Live FK on unreported server — must stay hidden
+        ModerationAuditLog.objects.create(
+            server=self.unreported_server,
+            actor=self.admin,
+            action=AuditAction.SERVER_DELETED,
+            reason="Hidden unreported server event.",
+            event_key=f"server-deleted-live-unrep:{self.unreported_server.pk}",
+        )
+        # Live FK on reported server — visible via server_id membership in reported set
+        ModerationAuditLog.objects.create(
+            server=self.server,
+            actor=self.admin,
+            action=AuditAction.SERVER_DELETED,
+            reason="Visible reported server event.",
+            event_key=f"server-deleted-live-rep:{self.server.pk}",
+        )
+        # Genuine platform event — always visible (action classification, not null FK)
+        ModerationAuditLog.objects.create(
+            server=None,
+            actor=self.admin,
+            action=AuditAction.ACCOUNT_DEACTIVATED,
+            reason="Platform event always visible.",
+            event_key=f"account-deactivated:{self.target_user.pk}:{uuid4()}",
+        )
+        # SET_NULL simulation: null FK + production event_key for reported server
+        deleted_reported = ModerationAuditLog.objects.create(
+            server=self.server,
+            actor=self.admin,
+            action=AuditAction.SERVER_DELETED,
+            reason="Deleted reported server event.",
+            event_key=f"server-deleted-tmp-rep:{self.server.pk}",
+        )
+        ModerationAuditLog.objects.filter(pk=deleted_reported.pk).update(
+            server=None,
+            event_key=f"server-deleted:{self.server.pk}",
+        )
+        # SET_NULL simulation for unreported server
+        deleted_unreported = ModerationAuditLog.objects.create(
+            server=self.unreported_server,
+            actor=self.admin,
+            action=AuditAction.SERVER_DELETED,
+            reason="Deleted unreported server event.",
+            event_key=f"server-deleted-tmp-unrep:{self.unreported_server.pk}",
+        )
+        ModerationAuditLog.objects.filter(pk=deleted_unreported.pk).update(
+            server=None,
+            event_key=f"server-deleted:{self.unreported_server.pk}",
+        )
+        # Malformed identity — fail closed (not a platform action)
+        ModerationAuditLog.objects.create(
+            server=None,
+            actor=self.admin,
+            action=AuditAction.SERVER_DELETED,
+            reason="Malformed deleted-server identity.",
+            event_key=f"server-deleted-bad:{uuid4()}",
+        )
+
+        self.client.force_login(self.admin)
+        response = self.client.get(reverse("moderation:admin_audit_log"))
+        content = response.content.decode()
+        self.assertIn("Visible reported server event.", content)
+        self.assertIn("Platform event always visible.", content)
+        self.assertIn("Deleted reported server event.", content)
+        self.assertNotIn("Hidden unreported server event.", content)
+        self.assertNotIn("Deleted unreported server event.", content)
+        self.assertNotIn("Malformed deleted-server identity.", content)
 
     def test_deleted_account_fallback_label(self):
         missing_id = 999999
@@ -420,12 +663,27 @@ class AuditLogViewerContentTests(TestCase):
         self.assertLess(body.index("Newer low pk"), body.index("Older"))
 
     def test_invalid_page_and_action_are_safe(self):
+        ModerationAuditLog.objects.create(
+            server=self.server,
+            actor=self.recorded_actor,
+            action=AuditAction.SERVER_DELETED,
+            reason="Seeded visible event.",
+            event_key=f"server-deleted-seed:{self.server.pk}:{uuid4()}",
+        )
+        ModerationAuditLog.objects.create(
+            server=None,
+            actor=self.admin,
+            action=AuditAction.ACCOUNT_DEACTIVATED,
+            reason="Seeded platform event.",
+            event_key=f"account-deactivated:{self.target_user.pk}:{uuid4()}",
+        )
         self.client.force_login(self.president)
         response = self.client.get(
             reverse("moderation:audit_log", args=(self.server.pk,)),
             {"page": "not-a-number", "action": "not-a-real-action"},
         )
         self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Seeded visible event.")
 
         self.client.force_login(self.admin)
         response = self.client.get(
@@ -433,28 +691,43 @@ class AuditLogViewerContentTests(TestCase):
             {"page": "9999", "action": "%%%"},
         )
         self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Seeded platform event.")
 
     def test_query_count_does_not_scale_with_page_size(self):
-        for i in range(12):
-            ModerationAuditLog.objects.create(
-                server=None,
-                actor=self.admin,
-                action=AuditAction.ACCOUNT_DEACTIVATED,
-                reason=f"Reason {i}",
-                event_key=f"account-deactivated:{self.target_user.pk}:{uuid4()}",
-            )
-        self.client.force_login(self.admin)
-        self.client.get(reverse("moderation:admin_audit_log"))
         from django.db import connection
         from django.test.utils import CaptureQueriesContext
 
-        with CaptureQueriesContext(connection) as ctx:
-            response = self.client.get(reverse("moderation:admin_audit_log"))
-        self.assertEqual(response.status_code, 200)
-        self.assertLess(
-            len(ctx),
-            25,
-            f"Expected bounded queries, observed {len(ctx)}",
+        def seed(n):
+            ModerationAuditLog.objects.filter(
+                action=AuditAction.ACCOUNT_DEACTIVATED,
+                server__isnull=True,
+            ).delete()
+            for i in range(n):
+                ModerationAuditLog.objects.create(
+                    server=None,
+                    actor=self.admin,
+                    action=AuditAction.ACCOUNT_DEACTIVATED,
+                    reason=f"Reason {i}",
+                    event_key=f"account-deactivated:{self.target_user.pk}:{uuid4()}",
+                )
+
+        self.client.force_login(self.admin)
+        seed(1)
+        self.client.get(reverse("moderation:admin_audit_log"))
+
+        seed(1)
+        with CaptureQueriesContext(connection) as small_ctx:
+            r1 = self.client.get(reverse("moderation:admin_audit_log"))
+        self.assertEqual(r1.status_code, 200)
+
+        seed(12)
+        with CaptureQueriesContext(connection) as large_ctx:
+            r2 = self.client.get(reverse("moderation:admin_audit_log"))
+        self.assertEqual(r2.status_code, 200)
+        self.assertLessEqual(
+            len(large_ctx) - len(small_ctx),
+            3,
+            f"Query count grew too much: small={len(small_ctx)} large={len(large_ctx)}",
         )
 
     def test_read_only_methods_rejected(self):

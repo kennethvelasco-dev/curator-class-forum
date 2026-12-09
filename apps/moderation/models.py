@@ -186,6 +186,11 @@ class ModerationAuditLog(models.Model):
 
     class Meta:
         ordering = ("created_at", "pk")
+        indexes = [
+            models.Index(fields=["-created_at", "-id"], name="mod_audit_chrono_desc"),
+            models.Index(fields=["server", "-created_at", "-id"], name="mod_audit_server_chrono"),
+            models.Index(fields=["action", "-created_at", "-id"], name="mod_audit_action_chrono"),
+        ]
         constraints = [
             models.CheckConstraint(
                 condition=(
