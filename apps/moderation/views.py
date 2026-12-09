@@ -117,9 +117,11 @@ def report_reply(request, reply_id):
 @require_http_methods(["GET"])
 def report_queue(request, server_id):
     server = get_object_or_404(Server, pk=server_id, is_active=True)
-    is_admin = is_platform_admin(request.user) and (
-        AbuseOfAuthorityReport.objects.filter(server=server).exists()
-    )
+    is_platform_admin_user = is_platform_admin(request.user)
+    has_authority_report = AbuseOfAuthorityReport.objects.filter(server=server).exists()
+    # Platform admins can access any server's report queue
+    # Authority reports are only required for authorship reveal
+    is_admin = is_platform_admin_user
     can_decide = can_view_server_member_list(request.user, server)
     if not request.user.is_active or not (
         can_view_server_member_list(request.user, server) or is_admin
@@ -155,12 +157,27 @@ def report_queue(request, server_id):
             }
         )
     admin_authority_reports = None
-    if is_admin:
+    if is_platform_admin_user and has_authority_report:
         admin_authority_reports = list(
             AbuseOfAuthorityReport.objects.filter(server=server)
             .order_by("created_at", "pk")
             .values("id", "description")
         )
+    # Authorship reveal visibility:
+    # - Platform admin: only when authority report exists for that server
+    # - Active President (non-platform-admin): always allowed
+    is_active_president = Membership.objects.filter(
+        user=request.user,
+        server=server,
+        role=MembershipRole.PRESIDENT,
+        status=MembershipStatus.ACTIVE,
+    ).exists()
+    is_president_non_admin = is_active_president and not is_platform_admin_user
+    can_view_authorship = (is_platform_admin_user and has_authority_report) or is_president_non_admin
+    # Audit log visibility must match audit_log endpoint:
+    # - Platform admin: only when authority report exists for that server
+    # - Non-admin active President: always allowed
+    can_view_audit_log = (is_platform_admin_user and has_authority_report) or is_president_non_admin
     return render(
         request,
         "moderation/report_queue.html",
@@ -168,15 +185,8 @@ def report_queue(request, server_id):
             "server": server,
             "reports": report_items,
             "can_decide": can_decide,
-            "can_view_authorship": is_admin
-            or Membership.objects.filter(
-                user=request.user,
-                server=server,
-                role=MembershipRole.PRESIDENT,
-                status=MembershipStatus.ACTIVE,
-            ).exists(),
-            "can_view_audit_log": is_admin
-            or is_active_president_of_server(request.user, server),
+            "can_view_authorship": can_view_authorship,
+            "can_view_audit_log": can_view_audit_log,
             "admin_authority_reports": admin_authority_reports,
         },
     )

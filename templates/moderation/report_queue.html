@@ -29,9 +29,6 @@
                 class="button authorship-reveal-trigger"
                 data-report-id="{{ report.id }}"
                 data-form-action="{% url 'moderation:view_authorship' report.id %}"
-                {% if admin_authority_reports %}
-                    data-authority-reports='{{ admin_authority_reports|json_script:"authorship-authority-reports" }}'
-                {% endif %}
             >
                 Reveal identity
             </button>
@@ -97,15 +94,6 @@
     var cancel = document.getElementById("authorship-modal-cancel");
     var authorityReportSelect = document.getElementById("authorship-modal-authority-report");
     var authorityReportError = document.getElementById("authorship-modal-authority-report-error");
-    var cachedAuthorityReports = [];
-    var scriptEl = document.getElementById("authorship-authority-reports");
-    if (scriptEl && scriptEl.textContent) {
-        try {
-            cachedAuthorityReports = JSON.parse(scriptEl.textContent);
-        } catch (e) {
-            cachedAuthorityReports = [];
-        }
-    }
     if (!modal || !form || !reason || !keyInput) return;
 
     function uuid4() {

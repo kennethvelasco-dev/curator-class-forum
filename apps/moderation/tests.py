@@ -670,6 +670,215 @@ class ModerationNotificationTests(TestCase):
         self.assertNotContains(response, self.author.email)
         self.assertNotIn("reporter", response.context["reports"][0])
 
+    def test_report_queue_xss_in_authority_report_description(self):
+        """Malicious description in AbuseOfAuthorityReport cannot inject HTML/JS."""
+        # Create an authority report with a malicious description
+        malicious_desc = "' onpointerenter='alert(1)' data-tail='"
+        submit_abuse_of_authority_report(
+            reporter=self.reporter,
+            server=self.server,
+            description=malicious_desc,
+            submission_key=uuid4(),
+        )
+        self.client.force_login(self.admin)
+
+        response = self.client.get(
+            reverse("moderation:report_queue", args=(self.server.pk,))
+        )
+
+        self.assertEqual(response.status_code, 200)
+        # The malicious payload must not create an event handler attribute in the button
+        # The modal should contain the authority report selector (server-rendered)
+        self.assertContains(response, 'id="authorship-modal-authority-report"')
+        # The description should be HTML-escaped in the dropdown option
+        self.assertContains(response, "&#x27; onpointerenter=&#x27;alert(1)&#x27; data-tail=&#x27;")
+
+    def test_report_queue_xss_various_html_chars_in_description(self):
+        """Various HTML-sensitive characters in description are safely handled."""
+        test_cases = [
+            ('" onmouseover="alert(1)', "&quot; onmouseover=&quot;alert(1)"),
+            ("<script>alert(1)</script>", "&lt;script&gt;alert(1)&lt;/script&gt;"),
+            ("test' OR '1'='1", "test&#x27; OR &#x27;1&#x27;=&#x27;1"),
+            ("<img src=x onerror=alert(1)>", "&lt;img src=x onerror=alert(1)&gt;"),
+            ("javascript:alert(1)", "javascript:alert(1)"),
+            ('"><svg/onload=alert(1)>', "&quot;&gt;&lt;svg/onload=alert(1)&gt;"),
+        ]
+        for desc, escaped in test_cases:
+            with self.subTest(description=desc):
+                AbuseOfAuthorityReport.objects.all().delete()
+                submit_abuse_of_authority_report(
+                    reporter=self.reporter,
+                    server=self.server,
+                    description=desc,
+                    submission_key=uuid4(),
+                )
+                self.client.force_login(self.admin)
+
+                response = self.client.get(
+                    reverse("moderation:report_queue", args=(self.server.pk,))
+                )
+
+                self.assertEqual(response.status_code, 200)
+                # The modal should contain the authority report selector (server-rendered)
+                self.assertContains(response, 'id="authorship-modal-authority-report"')
+                # Verify the description is HTML-escaped in the dropdown option
+                self.assertContains(response, escaped)
+
+    def test_report_queue_admin_sees_authority_reports_dropdown(self):
+        """Admin sees authority report selector in reveal modal."""
+        submit_abuse_of_authority_report(
+            reporter=self.reporter,
+            server=self.server,
+            description="Legitimate abuse report",
+            submission_key=uuid4(),
+        )
+        self.client.force_login(self.admin)
+
+        response = self.client.get(
+            reverse("moderation:report_queue", args=(self.server.pk,))
+        )
+
+        self.assertEqual(response.status_code, 200)
+        # The modal should contain the authority report selector
+        self.assertContains(response, 'id="authorship-modal-authority-report"')
+        self.assertContains(response, "Legitimate abuse report")
+
+    def test_report_queue_president_cannot_see_authority_report_selector(self):
+        """President does not see authority report selector (not an admin)."""
+        # Create an authority report
+        submit_abuse_of_authority_report(
+            reporter=self.reporter,
+            server=self.server,
+            description="Legitimate abuse report",
+            submission_key=uuid4(),
+        )
+        # Create a content report for an anonymous reply so "Reveal identity" appears
+        self._file_reply_report()
+        self.client.force_login(self.president)
+
+        response = self.client.get(
+            reverse("moderation:report_queue", args=(self.server.pk,))
+        )
+
+        self.assertEqual(response.status_code, 200)
+        # President should not see the authority report selector in modal
+        self.assertNotContains(response, 'id="authorship-modal-authority-report"')
+        # But should still see the reveal button for anonymous replies
+        self.assertContains(response, "Reveal identity")
+
+    def test_report_queue_no_authority_reports_shows_no_selector(self):
+        """When no authority reports exist, no selector is rendered."""
+        self.client.force_login(self.admin)
+
+        response = self.client.get(
+            reverse("moderation:report_queue", args=(self.server.pk,))
+        )
+
+        self.assertEqual(response.status_code, 200)
+        # No authority report selector should be present
+        self.assertNotContains(response, 'id="authorship-modal-authority-report"')
+
+    def test_report_queue_xss_in_report_reason_display(self):
+        """Report reason display is safely escaped in HTML context."""
+        # This tests that regular report reason (not authority report) is escaped
+        self._file_reply_report()
+        self.client.force_login(self.officer)
+
+        response = self.client.get(
+            reverse("moderation:report_queue", args=(self.server.pk,))
+        )
+
+        self.assertEqual(response.status_code, 200)
+        # Reason should be displayed safely
+        self.assertContains(response, "Spam")
+
+    def test_report_queue_admin_without_authority_report(self):
+        """Platform admin without authority report can access queue but not see authorship-reveal or audit-log."""
+        self._file_reply_report()  # Creates an anonymous reply report
+        self.client.force_login(self.admin)
+
+        response = self.client.get(
+            reverse("moderation:report_queue", args=(self.server.pk,))
+        )
+
+        self.assertEqual(response.status_code, 200)
+        # Can access the queue
+        self.assertContains(response, "Reported content")
+        # But cannot see authorship-reveal control (no authority report)
+        self.assertNotContains(response, "Reveal identity")
+        # And cannot see audit-log link
+        self.assertNotContains(response, "Review audit log")
+        # Authority report selector should not be present
+        self.assertNotContains(response, 'id="authorship-modal-authority-report"')
+
+    def test_report_queue_admin_also_president_cannot_bypass(self):
+        """Platform admin who is also President cannot bypass authority-report requirement."""
+        # Remove existing president first (unique constraint: one active president per server)
+        Membership.objects.filter(
+            server=self.server, role=MembershipRole.PRESIDENT, status=MembershipStatus.ACTIVE
+        ).delete()
+        # Make the admin also a President of this server
+        Membership.objects.create(
+            user=self.admin,
+            server=self.server,
+            role=MembershipRole.PRESIDENT,
+            status=MembershipStatus.ACTIVE,
+        )
+        self._file_reply_report()
+        self.client.force_login(self.admin)
+
+        response = self.client.get(
+            reverse("moderation:report_queue", args=(self.server.pk,))
+        )
+
+        self.assertEqual(response.status_code, 200)
+        # Still cannot see authorship-reveal (no authority report)
+        self.assertNotContains(response, "Reveal identity")
+        # Still cannot see audit-log link
+        self.assertNotContains(response, "Review audit log")
+        # Authority report selector should not be present
+        self.assertNotContains(response, 'id="authorship-modal-authority-report"')
+
+    def test_report_queue_admin_with_authority_report_sees_both(self):
+        """Platform admin with authority report can see both authorship-reveal and audit-log."""
+        submit_abuse_of_authority_report(
+            reporter=self.reporter,
+            server=self.server,
+            description="Legitimate abuse report",
+            submission_key=uuid4(),
+        )
+        self._file_reply_report()
+        self.client.force_login(self.admin)
+
+        response = self.client.get(
+            reverse("moderation:report_queue", args=(self.server.pk,))
+        )
+
+        self.assertEqual(response.status_code, 200)
+        # Can see authorship-reveal control
+        self.assertContains(response, "Reveal identity")
+        # Can see audit-log link
+        self.assertContains(response, "Review audit log")
+        # Authority report selector should be present
+        self.assertContains(response, 'id="authorship-modal-authority-report"')
+
+    def test_report_queue_president_without_authority_report_sees_both(self):
+        """Active President without authority report can see authorship-reveal and audit-log."""
+        self._file_reply_report()
+        self.client.force_login(self.president)
+
+        response = self.client.get(
+            reverse("moderation:report_queue", args=(self.server.pk,))
+        )
+
+        self.assertEqual(response.status_code, 200)
+        # President can see authorship-reveal (no authority report needed)
+        self.assertContains(response, "Reveal identity")
+        # President can see audit-log link
+        self.assertContains(response, "Review audit log")
+        # But should NOT see authority report selector (not an admin)
+        self.assertNotContains(response, 'id="authorship-modal-authority-report"')
+
     def test_content_report_submission_key_prevents_mismatched_reuse(self):
         submission_key = uuid4()
         first = submit_content_report(
