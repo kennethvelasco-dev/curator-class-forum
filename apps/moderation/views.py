@@ -7,7 +7,8 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 
-from apps.accounts.decorators import is_platform_admin, verified_required
+from apps.accounts.decorators import admin_required, is_platform_admin, verified_required
+from apps.moderation.audit import audit_log_queryset, build_audit_display_rows
 from apps.discussions.models import Reply, Thread
 from apps.moderation.forms import (
     AbuseOfAuthorityReportForm,
@@ -17,6 +18,7 @@ from apps.moderation.forms import (
 )
 from apps.moderation.models import (
     AbuseOfAuthorityReport,
+    AuditAction,
     ContentReport,
     ModerationAuditLog,
 )
@@ -196,6 +198,11 @@ def report_queue(request, server_id):
 @verified_required
 @require_http_methods(["GET"])
 def audit_log(request, server_id):
+    """Server-scoped audit log for the active President (or scoped Platform Admin).
+
+    Authorship identities are never rendered here — only content targets and
+    actor metadata. Ordering is newest first.
+    """
     server = get_object_or_404(Server, pk=server_id)
     if not request.user.is_active:
         raise PermissionDenied
@@ -206,20 +213,50 @@ def audit_log(request, server_id):
     elif not is_active_president_of_server(request.user, server):
         raise PermissionDenied
 
-    audit_page = Paginator(
-        ModerationAuditLog.objects.filter(server=server).select_related(
-            "actor",
-            "thread",
-            "reply__thread",
-        ),
-        50,
-    ).get_page(request.GET.get("page"))
+    action = (request.GET.get("action") or "").strip()
+    queryset = audit_log_queryset(server=server, action=action or None)
+    audit_page = Paginator(queryset, 50).get_page(request.GET.get("page"))
+    entries = build_audit_display_rows(
+        audit_page.object_list,
+        global_feed=False,
+        include_titles=True,
+    )
     return render(
         request,
         "moderation/audit_log.html",
         {
             "server": server,
             "audit_page": audit_page,
+            "entries": entries,
+            "action_filter": action if action in AuditAction.values else "",
+            "action_choices": AuditAction.choices,
+            "is_global_feed": False,
+        },
+    )
+
+
+@never_cache
+@admin_required
+@require_http_methods(["GET"])
+def admin_audit_log(request):
+    """Global Platform Admin audit feed (metadata only; no authorship identity)."""
+    action = (request.GET.get("action") or "").strip()
+    queryset = audit_log_queryset(server=None, action=action or None)
+    audit_page = Paginator(queryset, 50).get_page(request.GET.get("page"))
+    entries = build_audit_display_rows(
+        audit_page.object_list,
+        global_feed=True,
+        include_titles=False,
+    )
+    return render(
+        request,
+        "moderation/admin_audit_log.html",
+        {
+            "audit_page": audit_page,
+            "entries": entries,
+            "action_filter": action if action in AuditAction.values else "",
+            "action_choices": AuditAction.choices,
+            "is_global_feed": True,
         },
     )
 

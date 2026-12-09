@@ -1,0 +1,488 @@
+"""Issue #59 — Audit log viewer authorization, presentation, and read-only tests."""
+
+from datetime import timedelta
+from uuid import uuid4
+
+from django.contrib.auth import get_user_model
+from django.test import TestCase
+from django.urls import reverse
+from django.utils import timezone
+
+from apps.channels.models import Channel, ChannelType
+from apps.discussions.models import Reply, Thread
+from apps.moderation.audit import (
+    build_audit_display_rows,
+    parse_account_event_user_id,
+)
+from apps.moderation.models import (
+    AuditAction,
+    ContentReport,
+    ModerationAuditLog,
+    ReportReason,
+)
+from apps.servers.models import (
+    Membership,
+    MembershipRole,
+    MembershipStatus,
+    MembershipSubject,
+    Server,
+)
+
+User = get_user_model()
+
+
+class AuditEventKeyParserTests(TestCase):
+    def test_parses_pr98_account_deactivated_key(self):
+        user_id = 42
+        key = f"account-deactivated:{user_id}:{uuid4()}"
+        self.assertEqual(
+            parse_account_event_user_id(
+                key,
+                action=AuditAction.ACCOUNT_DEACTIVATED,
+            ),
+            user_id,
+        )
+
+    def test_parses_pr98_account_restored_key(self):
+        user_id = 7
+        key = f"account-restored:{user_id}:{uuid4()}"
+        self.assertEqual(
+            parse_account_event_user_id(
+                key,
+                action=AuditAction.ACCOUNT_RESTORED,
+            ),
+            user_id,
+        )
+
+    def test_rejects_malformed_and_mismatched_keys(self):
+        self.assertIsNone(parse_account_event_user_id(""))
+        self.assertIsNone(parse_account_event_user_id("account-deactivated:abc:not-a-uuid"))
+        self.assertIsNone(
+            parse_account_event_user_id(
+                f"account-deactivated:1:{uuid4()}",
+                action=AuditAction.ACCOUNT_RESTORED,
+            )
+        )
+        self.assertIsNone(
+            parse_account_event_user_id(
+                "server-deleted:9",
+                action=AuditAction.SERVER_DELETED,
+            )
+        )
+
+
+class AuditLogViewerAuthorizationTests(TestCase):
+    def setUp(self):
+        self.student = self._user("student@example.com", "Student User")
+        self.officer = self._user("officer@example.com", "Officer User")
+        self.president_a = self._user("pres-a@example.com", "President A")
+        self.president_b = self._user("pres-b@example.com", "President B")
+        self.admin = self._user("admin@example.com", "Platform Admin", staff=True)
+        self.server_a = Server.objects.create(
+            name="Server A",
+            section="1A",
+            slug="server-a",
+            created_by=self.president_a,
+        )
+        self.server_b = Server.objects.create(
+            name="Server B",
+            section="1B",
+            slug="server-b",
+            created_by=self.president_b,
+        )
+        Membership.objects.create(
+            user=self.student,
+            server=self.server_a,
+            role=MembershipRole.STUDENT,
+            status=MembershipStatus.ACTIVE,
+        )
+        Membership.objects.create(
+            user=self.officer,
+            server=self.server_a,
+            role=MembershipRole.OFFICER,
+            status=MembershipStatus.ACTIVE,
+        )
+        Membership.objects.create(
+            user=self.president_a,
+            server=self.server_a,
+            role=MembershipRole.PRESIDENT,
+            status=MembershipStatus.ACTIVE,
+        )
+        Membership.objects.create(
+            user=self.president_b,
+            server=self.server_b,
+            role=MembershipRole.PRESIDENT,
+            status=MembershipStatus.ACTIVE,
+        )
+        self.server_url = reverse(
+            "moderation:audit_log",
+            args=(self.server_a.pk,),
+        )
+        self.global_url = reverse("moderation:admin_audit_log")
+
+    def _user(self, email, full_name, *, staff=False):
+        return User.objects.create_user(
+            email=email,
+            password="SecurePassword123!",
+            full_name=full_name,
+            is_email_verified=True,
+            is_staff=staff,
+        )
+
+    def test_anonymous_redirected_to_login_for_server_and_global(self):
+        for url in (self.server_url, self.global_url):
+            response = self.client.get(url)
+            self.assertEqual(response.status_code, 302)
+            self.assertIn("/accounts/login/", response.url)
+
+    def test_unverified_user_denied_server_audit(self):
+        unverified = User.objects.create_user(
+            email="unverified@example.com",
+            password="SecurePassword123!",
+            full_name="Unverified",
+            is_email_verified=False,
+        )
+        other = Server.objects.create(
+            name="Unverified Server",
+            section="9Z",
+            slug="unverified-server",
+            created_by=unverified,
+        )
+        Membership.objects.create(
+            user=unverified,
+            server=other,
+            role=MembershipRole.PRESIDENT,
+            status=MembershipStatus.ACTIVE,
+        )
+        self.client.force_login(unverified)
+        response = self.client.get(
+            reverse("moderation:audit_log", args=(other.pk,))
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_student_and_officer_denied_server_audit(self):
+        for user in (self.student, self.officer):
+            self.client.force_login(user)
+            response = self.client.get(self.server_url)
+            self.assertEqual(response.status_code, 403)
+
+    def test_president_cannot_access_other_server_audit(self):
+        self.client.force_login(self.president_b)
+        response = self.client.get(self.server_url)
+        self.assertEqual(response.status_code, 403)
+
+    def test_president_denied_global_admin_audit(self):
+        self.client.force_login(self.president_a)
+        response = self.client.get(self.global_url)
+        self.assertEqual(response.status_code, 403)
+
+    def test_admin_can_access_global_audit(self):
+        self.client.force_login(self.admin)
+        response = self.client.get(self.global_url)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Audit log")
+
+    def test_revoked_staff_denied_global_audit(self):
+        self.admin.is_staff = False
+        self.admin.save(update_fields=["is_staff"])
+        self.client.force_login(self.admin)
+        response = self.client.get(self.global_url)
+        self.assertEqual(response.status_code, 403)
+
+    def test_president_can_access_own_server_audit(self):
+        ModerationAuditLog.objects.create(
+            server=self.server_a,
+            actor=self.president_a,
+            action=AuditAction.SERVER_DELETED,
+            reason="Hide spam.",
+            event_key=f"server-deleted-test:{self.server_a.pk}:{uuid4()}",
+        )
+        self.client.force_login(self.president_a)
+        response = self.client.get(self.server_url)
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Actor:")
+        self.assertContains(response, "Hide spam.")
+        self.assertNotContains(response, "Viewer:")
+
+
+class AuditLogViewerContentTests(TestCase):
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            email="admin@example.com",
+            password="SecurePassword123!",
+            full_name="Platform Admin",
+            is_email_verified=True,
+            is_staff=True,
+        )
+        self.president = User.objects.create_user(
+            email="pres@example.com",
+            password="SecurePassword123!",
+            full_name="Class President",
+            is_email_verified=True,
+        )
+        self.target_user = User.objects.create_user(
+            email="target@example.com",
+            password="SecurePassword123!",
+            full_name="Target Account",
+            is_email_verified=True,
+        )
+        self.server = Server.objects.create(
+            name="Audit Server",
+            section="2A",
+            slug="audit-server",
+            created_by=self.president,
+        )
+        Membership.objects.create(
+            user=self.president,
+            server=self.server,
+            role=MembershipRole.PRESIDENT,
+            status=MembershipStatus.ACTIVE,
+        )
+        target_membership = Membership.objects.create(
+            user=self.target_user,
+            server=self.server,
+            role=MembershipRole.STUDENT,
+            status=MembershipStatus.ACTIVE,
+        )
+        self.channel = Channel.objects.create(
+            server=self.server,
+            name="Subject",
+            slug="subject",
+            subject_code="CS101",
+            channel_type=ChannelType.SUBJECT,
+        )
+        MembershipSubject.objects.create(
+            membership=target_membership,
+            subject_code="CS101",
+        )
+        self.thread = Thread.objects.create(
+            channel=self.channel,
+            author=self.president,
+            title="Sensitive title",
+            body="Body",
+        )
+        self.reply = Reply.objects.create(
+            thread=self.thread,
+            author=self.target_user,
+            body="Anonymous body",
+            is_anonymous=True,
+        )
+        self.report = ContentReport.objects.create(
+            server=self.server,
+            reporter=self.president,
+            reply=self.reply,
+            reason=ReportReason.SPAM,
+            submission_key=uuid4(),
+        )
+
+    def test_global_feed_includes_pr98_and_moderation_events(self):
+        now = timezone.now()
+        ModerationAuditLog.objects.create(
+            server=self.server,
+            actor=self.president,
+            reply=self.reply,
+            report=self.report,
+            action=AuditAction.AUTHORSHIP_VIEWED,
+            reason="Need identity.",
+            event_key=f"authorship-view:{uuid4()}",
+            created_at=now,
+        )
+        ModerationAuditLog.objects.create(
+            server=self.server,
+            actor=self.president,
+            reply=self.reply,
+            report=self.report,
+            action=AuditAction.HIDDEN,
+            reason="Hide content.",
+            event_key=f"moderation-report:hide:{uuid4()}",
+            created_at=now - timedelta(seconds=1),
+        )
+        ModerationAuditLog.objects.create(
+            server=self.server,
+            actor=self.president,
+            reply=self.reply,
+            report=self.report,
+            action=AuditAction.REMOVED,
+            reason="Remove content.",
+            event_key=f"moderation-report:remove:{uuid4()}",
+            created_at=now - timedelta(seconds=2),
+        )
+        ModerationAuditLog.objects.create(
+            server=None,
+            actor=self.admin,
+            action=AuditAction.ACCOUNT_DEACTIVATED,
+            reason="Policy violation.",
+            event_key=f"account-deactivated:{self.target_user.pk}:{uuid4()}",
+            created_at=now - timedelta(seconds=3),
+        )
+        ModerationAuditLog.objects.create(
+            server=None,
+            actor=self.admin,
+            action=AuditAction.ACCOUNT_RESTORED,
+            reason="Appeal accepted.",
+            event_key=f"account-restored:{self.target_user.pk}:{uuid4()}",
+            created_at=now - timedelta(seconds=4),
+        )
+        ModerationAuditLog.objects.create(
+            server=self.server,
+            actor=self.admin,
+            action=AuditAction.SERVER_DELETED,
+            reason="End of term.",
+            event_key=f"server-deleted:{self.server.pk}",
+            created_at=now - timedelta(seconds=5),
+        )
+
+        self.client.force_login(self.admin)
+        response = self.client.get(reverse("moderation:admin_audit_log"))
+        self.assertEqual(response.status_code, 200)
+        content = response.content.decode()
+        self.assertIn("Authorship viewed", content)
+        self.assertIn("Content hidden", content)
+        self.assertIn("Content removed", content)
+        self.assertIn("Account deactivated", content)
+        self.assertIn("Account restored", content)
+        self.assertIn("Server deleted", content)
+        self.assertIn("Target Account", content)
+        self.assertIn("Platform", content)
+        # Global feed must not expose post titles or authorship identity wording
+        self.assertNotIn("Sensitive title", content)
+        self.assertNotIn("Anonymous body", content)
+
+    def test_server_feed_shows_actor_not_viewer_and_handles_null_targets(self):
+        ModerationAuditLog.objects.create(
+            server=self.server,
+            actor=self.president,
+            action=AuditAction.SERVER_DELETED,
+            reason="Server closed.",
+            event_key=f"server-deleted:{self.server.pk}",
+        )
+        self.client.force_login(self.president)
+        response = self.client.get(
+            reverse("moderation:audit_log", args=(self.server.pk,))
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Actor:")
+        self.assertNotContains(response, "Viewer:")
+        self.assertContains(response, "Server closed.")
+
+    def test_deleted_account_fallback_label(self):
+        missing_id = 999999
+        entry = ModerationAuditLog.objects.create(
+            server=None,
+            actor=self.admin,
+            action=AuditAction.ACCOUNT_DEACTIVATED,
+            reason="Removed account.",
+            event_key=f"account-deactivated:{missing_id}:{uuid4()}",
+        )
+        rows = build_audit_display_rows([entry], global_feed=True, include_titles=False)
+        self.assertEqual(rows[0].target_label, "Account no longer available")
+
+    def test_ordering_newest_first_with_pk_tiebreak(self):
+        base = timezone.now()
+        older = ModerationAuditLog.objects.create(
+            server=self.server,
+            actor=self.president,
+            reply=self.reply,
+            report=self.report,
+            action=AuditAction.HIDDEN,
+            reason="Older",
+            event_key=f"order-older:{uuid4()}",
+        )
+        ModerationAuditLog.objects.filter(pk=older.pk).update(created_at=base)
+        newer_low = ModerationAuditLog.objects.create(
+            server=self.server,
+            actor=self.president,
+            reply=self.reply,
+            report=self.report,
+            action=AuditAction.HIDDEN,
+            reason="Newer low pk",
+            event_key=f"order-new-low:{uuid4()}",
+        )
+        newer_high = ModerationAuditLog.objects.create(
+            server=self.server,
+            actor=self.president,
+            reply=self.reply,
+            report=self.report,
+            action=AuditAction.HIDDEN,
+            reason="Newer high pk",
+            event_key=f"order-new-high:{uuid4()}",
+        )
+        ModerationAuditLog.objects.filter(
+            pk__in=(newer_low.pk, newer_high.pk)
+        ).update(created_at=base + timedelta(seconds=10))
+
+        self.client.force_login(self.president)
+        response = self.client.get(
+            reverse("moderation:audit_log", args=(self.server.pk,))
+        )
+        body = response.content.decode()
+        self.assertLess(body.index("Newer high pk"), body.index("Newer low pk"))
+        self.assertLess(body.index("Newer low pk"), body.index("Older"))
+
+    def test_invalid_page_and_action_are_safe(self):
+        self.client.force_login(self.president)
+        response = self.client.get(
+            reverse("moderation:audit_log", args=(self.server.pk,)),
+            {"page": "not-a-number", "action": "not-a-real-action"},
+        )
+        self.assertEqual(response.status_code, 200)
+
+        self.client.force_login(self.admin)
+        response = self.client.get(
+            reverse("moderation:admin_audit_log"),
+            {"page": "9999", "action": "%%%"},
+        )
+        self.assertEqual(response.status_code, 200)
+
+    def test_query_count_does_not_scale_with_page_size(self):
+        for i in range(12):
+            ModerationAuditLog.objects.create(
+                server=None,
+                actor=self.admin,
+                action=AuditAction.ACCOUNT_DEACTIVATED,
+                reason=f"Reason {i}",
+                event_key=f"account-deactivated:{self.target_user.pk}:{uuid4()}",
+            )
+        self.client.force_login(self.admin)
+        self.client.get(reverse("moderation:admin_audit_log"))
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        with CaptureQueriesContext(connection) as ctx:
+            response = self.client.get(reverse("moderation:admin_audit_log"))
+        self.assertEqual(response.status_code, 200)
+        self.assertLess(
+            len(ctx),
+            25,
+            f"Expected bounded queries, observed {len(ctx)}",
+        )
+
+    def test_read_only_methods_rejected(self):
+        self.client.force_login(self.admin)
+        url = reverse("moderation:admin_audit_log")
+        for method in ("post", "put", "delete"):
+            response = getattr(self.client, method)(url)
+            self.assertEqual(response.status_code, 405)
+
+        self.client.force_login(self.president)
+        server_url = reverse("moderation:audit_log", args=(self.server.pk,))
+        for method in ("post", "put", "delete"):
+            response = getattr(self.client, method)(server_url)
+            self.assertEqual(response.status_code, 405)
+
+    def test_audit_model_admin_is_read_only(self):
+        """PR #99 registered ModerationAuditLog for staff inspection; keep it read-only."""
+        from django.contrib import admin
+        from django.contrib.auth.models import AnonymousUser
+        from django.test import RequestFactory
+
+        self.assertIn(ModerationAuditLog, admin.site._registry)
+        model_admin = admin.site._registry[ModerationAuditLog]
+        factory = RequestFactory()
+        request = factory.get("/admin/")
+        request.user = self.admin
+        self.assertFalse(model_admin.has_add_permission(request))
+        self.assertFalse(model_admin.has_change_permission(request))
+        self.assertFalse(model_admin.has_delete_permission(request))
+        request.user = AnonymousUser()
+        self.assertFalse(model_admin.has_view_permission(request))
