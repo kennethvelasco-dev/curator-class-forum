@@ -105,6 +105,17 @@ Against the **target** database (production Supabase), complete the legacy-refer
 
 **Production acceptance is blocked** until existing filesystem references are safely accounted for (migrated with explicit approval, retained on durable storage with correct flags, or confirmed zero).
 
+### 3.3 Durable private storage for new CoR uploads
+
+**During the legacy audit period:** new CoR submissions must not be accepted if durable private storage cannot be verified. There must never be a period in which new uploads silently use ephemeral Render filesystem storage. If `PRIVATE_COR_STORAGE_BACKEND` cannot be confirmed as pointing to durable storage (operator-controlled filesystem outside the Render Free instance, or `supabase_s3` after explicit approval), CoR upload functionality must remain unavailable until durable storage is configured and verified.
+
+**After the legacy CoR filesystem-reference audit is complete:**
+
+- Every new CoR upload must be stored in durable private storage, even when the audit finds zero existing references. Durable private storage means the configured `PRIVATE_COR_STORAGE_BACKEND` destination (filesystem on operator-controlled durable storage outside the Render Free instance, or `supabase_s3` after explicit approval).
+- The application must **not** silently fall back to ephemeral Render filesystem storage for new submissions. Render Free has an ephemeral filesystem with no persistent disk; any CoR objects written only to the web service's local `PRIVATE_COR_STORAGE_ROOT` are lost on redeploy, restart, or spin-down.
+- Keep the Supabase CoR bucket private and preserve authorization checks. Unauthenticated or unauthorized fetch must fail.
+- Do **not** delete legacy storage or change its backend prematurely. Legacy `fs:` or bare references remain readable and deletable through their existing backend until they are explicitly migrated or confirmed accounted for.
+
 Synthetic test PDFs only. Never real student CoRs.
 
 ---
@@ -126,7 +137,8 @@ Verify presence (not values) against `.env.example` and `render.yaml`:
 - `DATABASE_ENGINE=postgresql`
 - `DATABASE_URL` (or discrete `POSTGRES_*`)
 - `POSTGRES_SSLMODE=verify-full`
-- `POSTGRES_SSLROOTCERT=/etc/secrets/supabase-postgres-ca.pem`
+- `POSTGRES_SSLROOTCERT=/etc/secrets/supabase-postgres-ca.pem` on the Render service (Render Secret File path, mounted at runtime)
+- For local migration commands from a trusted operator machine, obtain the Supabase PostgreSQL CA certificate from the Supabase project connection settings, store it securely outside the repository, and set `POSTGRES_SSLROOTCERT` to the actual local CA file path. Never commit the certificate to the repository.
 
 **CoR storage**
 
@@ -177,35 +189,73 @@ Before rollout:
 
 | Scenario | Procedure summary |
 | --- | --- |
-| Empty database (first migrate) | Backup recommended; `migrate` from a trusted machine |
-| Existing database with data | Verified backup → `migrate --plan` → rehearse on a **separate** PostgreSQL DB → stop/drain if incompatible → migrate → deploy matching app → verify new + rollback release → restore traffic |
+| Empty database (first migrate) | Backup recommended; serialized migration from a trusted machine |
+| Existing database with data | Disable Auto Deploy → apply write cutoff → verified backup → `migrate --plan` → rehearse on a **separate** PostgreSQL DB → stop/drain if incompatible → serialized migrate → deploy matching app → verify new + rollback release → restore traffic → re-enable Auto Deploy |
 | Routine deploy, no pending migrations | Deploy only; record SHA |
-| Failed migration | Stop; restore from backup if schema partially applied and not recoverable; never drop production DB |
-| Rollback after migrate succeeded | App rollback only if schema remains compatible; otherwise restore DB from backup or forward-fix |
+| Failed migration | Stop; maintain write cutoff; restore from backup if schema partially applied and not recoverable; never drop production DB |
+| Rollback after migrate succeeded | App rollback only if schema remains compatible; otherwise restore DB from backup or forward-fix; maintain write cutoff during restore |
 
 ### 5.4 Controlled procedure (existing DB)
 
-1. **Backup** Supabase (dashboard export or encrypted `pg_dump` offline). Record backup id/time (Asia/Manila).
-2. From a trusted machine with production settings (never commit `.env`):
+**Migration execution is serialized.** Exactly one designated operator executes production migrations. Multiple operators must not run migration commands concurrently. Before executing, check the migration state with `showmigrations`; if another operator reports that a migration has already completed, verify the current state with `showmigrations` before taking any action.
+
+1. Disable Render Auto Deploy before publishing a migration-dependent commit to the deployment branch.
+2. Apply the production write cutoff: suspend or drain application traffic using Render's hosting controls.
+3. Confirm that production writes have stopped before proceeding. Maintain the write cutoff until migration succeeds or any necessary restore has completed.
+4. **Backup** Supabase (dashboard export or encrypted `pg_dump` offline). Record backup id/time (Asia/Manila).
+5. From a trusted machine with production settings (never commit `.env`):
    `python manage.py showmigrations`
    `python manage.py migrate --plan`
-3. **Rehearse** on a separate PostgreSQL database restored from that backup (**not SQLite**).
-4. If workers are incompatible with the target schema: **stop/drain** the Render service (or otherwise take traffic offline) before migrate.
-5. Apply: `python manage.py migrate --noinput`
-6. Confirm: `python manage.py showmigrations`
-7. Deploy the application commit that matches the migrated schema.
-8. Verify current release **and** intended rollback release against the DB (announcement read/write).
-9. Restore traffic.
-10. On failure: do not invent production fixes; restore from backup if required.
+6. **Rehearse** on a separate PostgreSQL database restored from that backup (**not SQLite**).
+7. Apply the migration from the trusted operator machine:
+   `python manage.py migrate --noinput`
+8. Confirm migration state: `python manage.py showmigrations`
+9. Verify migration and application integrity (announcement read/write on migrated schema).
+10. Deploy the application commit that matches the migrated schema.
+11. Verify current release **and** intended rollback release against the DB (announcement read/write) before restoring traffic.
+12. Restore traffic only after successful verification.
+13. Re-enable Auto Deploy only when the deployment and migration sequencing is safe.
+14. On failure: do not invent production fixes; restore from backup if required.
 
 Free Render has no Shell: all of the above runs from your machine (or controlled CI), not from a Render one-off **[Docs]**.
+
+### 5.5 Announcement migration locking risk (0005 and 0006)
+
+Announcement migrations `0005_announcement_worker_compatibility` and `0006_repair_announcement_compatibility` alter the `announcements_announcement` table:
+
+- `0005` makes `event_date`, `event_time`, and `submission_id` nullable (`ALTER TABLE ... ALTER COLUMN`), adds the `server_id` column (`ALTER TABLE ... ADD COLUMN`), creates an index, and installs/removes triggers.
+- `0006` repeats the repair for databases that already recorded an earlier version of `0005`.
+- On SQLite, these operations rebuild the table and remove/reinstall triggers; on PostgreSQL, they use native column alterations and PL/pgSQL triggers.
+
+Column alterations and trigger installation can hold locks that affect live announcement reads or writes. Worker compatibility alone does **not** mean a migration is safe to run against live traffic.
+
+Whenever `0005` or `0006` alterations are executed against a live database:
+
+- Apply the production write cutoff before the migration (suspend/drain traffic, confirm writes have stopped).
+- Keep the cutoff in place until the migration completes and the new schema is verified.
+- Verify both the new deploy commit and the intended rollback release can read/write announcements against the migrated schema before restoring traffic.
+
+Do not drop the compatibility `server_id` column or force `submission_id` non-null in this deployment. Rolling back the application does not undo 0005/0006; DB restore from backup is the real schema rollback path.
+
+### 5.6 Failed migration recovery and database rollback
+
+Before restoring any pre-deployment backup:
+
+1. Suspend or drain application traffic using Render's hosting controls.
+2. Confirm that application writes have stopped.
+3. Restore the backup.
+4. Verify database integrity and migration state (`showmigrations`).
+5. Verify CoR storage references remain consistent. Restoring PostgreSQL does **not** automatically restore or reconcile separately stored CoR objects.
+6. Reopen traffic only after verification.
+
+Do not assume that restoring PostgreSQL automatically restores or reconciles separately stored CoR objects.
 
 ---
 
 ## 6. Application deploy (existing service)
 
 1. Complete section 0 audit and section 3 CoR audit.
-2. Ensure branch = `dev` (or the agreed production branch) and Auto Deploy policy is understood.
+2. For migration-dependent commits, follow the Auto Deploy sequencing in section 5.4: disable Render Auto Deploy before publishing the migration-dependent commit to the deployment branch, and re-enable Auto Deploy only when the deployment and migration sequencing is safe. Merely recording the Auto Deploy setting is not sufficient.
 3. Align dashboard **Start Command** when you intentionally change it:
    `gunicorn --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 150 config.wsgi:application`
    Rationale: Free tier ~512 MB RAM; single worker; threads for modest concurrency; 150s timeout matches prior project setting **[Repo]**.
@@ -260,16 +310,19 @@ Verify on the **actual** hostname (not the `.env.example` placeholder).
 ## 11. Local checks before a production deploy
 
 ```bash
-python manage.py check
-python manage.py makemigrations --check --dry-run
-python manage.py test   # or the agreed focused suite
+python manage.py check --settings=config.settings_test
+python manage.py makemigrations --check --dry-run --settings=config.settings_test
+python manage.py test --settings=config.settings_test   # or the agreed focused suite
 ```
 
-Local PASS does not equal production PASS.
+The default `config.settings` module registers a loopback-only test runner and rejects remote test-database creation; automated tests require `--settings=config.settings_test`. Local PASS does not equal production PASS.
 
 ---
 
 ## 12. After deploy
 
 Complete `docs/production-smoke-test-record.md` with real URLs, SHAs, and evidence.
+
+**Acceptance gate:** No check may be marked PASS without recorded evidence in the Evidence / reference column. A check left blank or marked NOT TESTED blocks "Issue #50 complete" unless explicitly approved, justified, and recorded with the approving person and date. Email delivery (row 12) requires actual inbox receipt; backup restoration (row 22) requires a successful restore into a separate disposable PostgreSQL database; CoR durability and authorization checks require recorded verification against the live service.
+
 Any FAIL or BLOCKED item—including unresolved legacy CoR filesystem references—blocks "Issue #50 complete" claims.

@@ -89,26 +89,26 @@ Render terminates TLS at its proxy and forwards the original scheme in
 header behavior for the deployed service before relying on proxy-derived HTTPS
 security checks.
 
-## Supabase PostgreSQL CA Secret File
+## Supabase PostgreSQL CA certificate
 
 If staging requires the Supabase CA certificate, obtain the CA certificate from
-the Supabase project connection settings and add it as a **Secret File** on the
-Render web service:
+the Supabase project connection settings and store it securely outside the
+repository:
 
-1. In the Render Dashboard, open the service's **Environment** settings and add
-   a Secret File named `supabase-postgres-ca.pem`.
-2. Paste the CA certificate PEM contents into that Secret File. Do not add the
-   certificate to the repository or an environment-variable value.
-3. Configure `POSTGRES_SSLROOTCERT` as
-   `/etc/secrets/supabase-postgres-ca.pem`. `render.yaml` supplies this path.
-   The same environment variable and mounted Secret File are required by both
-   the web service and Render's pre-deploy command.
-4. The pre-deploy command fails unless the configured path is non-empty,
-   readable, and contains a PEM certificate marker; it then runs migrations.
-   Render runs pre-deploy separately from the web process, so verify the Secret
-   File is mounted and readable in that pre-deploy environment too. The
-   migration's PostgreSQL connection then verifies the certificate and
-   hostname with `sslmode=verify-full`.
+1. In the Supabase project connection settings, download the PostgreSQL CA
+   certificate in PEM format.
+2. Store the CA certificate on the operator's machine outside the repository
+   (for example, outside the project directory). Do not commit the certificate
+   to the repository or store it as an environment-variable value.
+3. Configure `POSTGRES_SSLROOTCERT` as the absolute local path to that CA
+   certificate file when running database commands locally.
+4. Configure `POSTGRES_SSLMODE=verify-full`.
+
+On the Render service, `render.yaml` supplies `POSTGRES_SSLROOTCERT=/etc/secrets/supabase-postgres-ca.pem`,
+which references the Render Secret File mounted at runtime. The local migration
+procedure uses the operator's own local CA file path instead. Render Free does
+not support pre-deploy commands, so migrations are applied manually from a
+trusted operator machine rather than through a pre-deploy command.
 
 Keep PostgreSQL `sslmode=verify-full` enabled. Do not replace it with `require`
 or disable certificate verification to work around CA provisioning errors.
@@ -150,16 +150,16 @@ migration would require a separately approved rollout after all older workers
 and rollback releases are retired; it should backfill and validate data before
 tightening constraints or removing the shadow column.
 
-Render's pre-deploy command does not stop or drain old application workers.
+Manual migrations do not stop or drain old application workers.
 Before rollout, compare the deployed release with the database migration state
 and confirm the actual old worker version is compatible with the expanded
 schema. If repairing a database whose old workers are already failing because
 the previous migration removed `server_id`, use the hosting provider's
 documented procedure to stop/drain those workers before deploying the repair;
-the presence of migration notes or a successful pre-deploy command is not
-proof that workers stopped. Take a database backup, apply the migration, then
-verify that both the current release and the intended rollback release can
-read/write announcements before restoring traffic.
+migration notes or a successful migration command are not proof that workers
+stopped. Take a database backup, apply the migration, then verify that both
+the current release and the intended rollback release can read/write
+announcements before restoring traffic.
 
 ## Staging smoke test
 
@@ -172,8 +172,8 @@ above, verify the deployed revision rather than a local build:
    expected while `SECURE_SSL_REDIRECT=True`.
 3. Confirm the deployed worker version was verified compatible with the
    expanded announcement schema (or was stopped/drained for a legacy-schema
-   repair), and that deploy logs show the CA check and migrations completing
-   without errors.
+   repair), and that manual migration output shows CA verification and
+   migrations completing without errors.
 4. Register a test account and confirm `DEFAULT_FROM_EMAIL`/SMTP delivers a
    verification email to the inbox and that the verification link succeeds.
 5. Create a server/join request while signed in, upload a masked test PDF, and

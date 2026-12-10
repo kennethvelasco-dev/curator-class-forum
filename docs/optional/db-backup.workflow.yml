@@ -59,8 +59,17 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          if [ -z "${DATABASE_URL:-}" ] || [ -z "${CA_PEM:-}" ] || [ -z "${BACKUP_PASSPHRASE:-}" ]; then
-            echo "Missing required secrets" >&2
+          # Reject missing or empty CA_PEM before creating the certificate file.
+          if [ -z "${CA_PEM:-}" ]; then
+            echo "Error: CA_PEM secret is missing or empty" >&2
+            exit 1
+          fi
+          if [ -z "${DATABASE_URL:-}" ]; then
+            echo "Error: DATABASE_URL secret is missing or empty" >&2
+            exit 1
+          fi
+          if [ -z "${BACKUP_PASSPHRASE:-}" ]; then
+            echo "Error: BACKUP_PASSPHRASE secret is missing or empty" >&2
             exit 1
           fi
           stamp=$(date -u +%Y%m%d-%H%M)
@@ -77,6 +86,88 @@ jobs:
           trap cleanup EXIT
           printf '%s\n' "$CA_PEM" > "$ca_file"
           export PGSSLROOTCERT="$ca_file"
+
+          # Verify the generated certificate file is non-empty and readable.
+          if [ ! -s "$ca_file" ] || [ ! -r "$ca_file" ]; then
+            echo "Error: CA certificate file is missing or unreadable" >&2
+            exit 1
+          fi
+
+          # Validate that the certificate contains a parseable PEM certificate.
+          if ! openssl x509 -in "$ca_file" -noout >/dev/null 2>&1; then
+            echo "Error: CA certificate file is not a valid PEM certificate" >&2
+            exit 1
+          fi
+
+          # Enforce PostgreSQL TLS verification for pg_dump.
+          # libpq honors sslmode from the connection URI over PGSSLMODE,
+          # so an explicit sslmode in DATABASE_URL must not weaken verification.
+          # Parse query parameters using Python's standard library. parse_qs()
+          # already percent-decodes names and values; no second decoding needed.
+          python3 - <<'PY'
+          import sys
+          import os
+          import re
+          from urllib.parse import urlparse, parse_qs
+
+          database_url = os.environ.get("DATABASE_URL", "")
+          if not database_url:
+              print("Error: DATABASE_URL is empty", file=sys.stderr)
+              sys.exit(1)
+
+          try:
+              parsed = urlparse(database_url)
+          except Exception:
+              print("Error: cannot parse database URL", file=sys.stderr)
+              sys.exit(1)
+
+          if parsed.scheme not in ("postgres", "postgresql"):
+              print("Error: invalid database URL scheme", file=sys.stderr)
+              sys.exit(1)
+
+          # Reject URLs without a valid hostname (empty or incomplete).
+          if not parsed.hostname:
+              print("Error: database URL has no valid hostname", file=sys.stderr)
+              sys.exit(1)
+
+          # Reject malformed percent encoding in the raw query string.
+          if parsed.query:
+              for match in re.finditer(r'%', parsed.query):
+                  remaining = parsed.query[match.start():]
+                  if (len(remaining) < 3
+                          or remaining[1] not in '0123456789abcdefABCDEF'
+                          or remaining[2] not in '0123456789abcdefABCDEF'):
+                      print("Error: malformed percent encoding in database URL",
+                            file=sys.stderr)
+                      sys.exit(1)
+
+          # Parse query parameters with percent-decoding of names and values.
+          # parse_qs() already decodes parameter names; compare directly.
+          query_params = parse_qs(parsed.query, keep_blank_values=True)
+
+          # Collect all sslmode values from decoded parameter names.
+          sslmode_values = []
+          for key in query_params:
+              if key == "sslmode":
+                  sslmode_values.extend(query_params[key])
+
+          # Fail closed on duplicate sslmode parameters.
+          if len(sslmode_values) > 1:
+              print("Error: duplicate sslmode parameters in database URL",
+                    file=sys.stderr)
+              sys.exit(1)
+
+          # Fail closed on insecure sslmode values.
+          if len(sslmode_values) == 1:
+              sslmode_value = sslmode_values[0]
+              if sslmode_value != "verify-full":
+                  print("Error: database URL sslmode must be verify-full",
+                        file=sys.stderr)
+                  sys.exit(1)
+          PY
+
+          # PGSSLMODE enforces verify-full when DATABASE_URL has no sslmode.
+          export PGSSLMODE="verify-full"
           bin="/usr/lib/postgresql/${PG_MAJOR}/bin"
           "$bin/pg_dump" --format=custom --schema=public --no-owner --file "$dump_path" "$DATABASE_URL"
           # Inventory only — not a restore test

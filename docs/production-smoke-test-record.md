@@ -52,6 +52,8 @@ Local automated tests are not substitutes for live production checks.
 
 Row 22 remains **NOT TESTED** until an actual restore into a disposable database succeeds. Row 21 alone does not satisfy restore verification.
 
+**Acceptance gate:** No check may be marked PASS without recorded evidence in the Evidence / reference column. A check left blank or marked NOT TESTED blocks "Issue #50 complete" unless explicitly approved, justified, and recorded with the approving person and date. Email delivery (row 12) requires actual inbox receipt; backup restoration (row 22) requires a successful restore into a separate disposable PostgreSQL database; CoR durability and authorization checks require recorded verification against the live service.
+
 ## Local automated tests (not production)
 
 | Command | Result | Notes |
