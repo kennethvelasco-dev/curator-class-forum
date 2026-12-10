@@ -63,13 +63,13 @@ blocked until credentials and host access are available.
 - `DJANGO_TRUST_PROXY_SSL_HEADER=True` explicitly trusts Render's
   `X-Forwarded-Proto` header. Only enable this when the app is reachable through
   Render's trusted proxy and direct requests cannot spoof or bypass that proxy.
-- `PRIVATE_COR_STORAGE_BACKEND=supabase_s3`
+- `PRIVATE_COR_STORAGE_BACKEND` — preserve the existing configured backend until the legacy CoR filesystem-reference audit is complete and the migration decision is approved. Only set this to `supabase_s3` after all existing filesystem references have been accounted for; switching backends does not migrate existing files.
 - `SUPABASE_COR_BUCKET`: exact name of the private Supabase Storage bucket
 - `SUPABASE_S3_ENDPOINT`: HTTPS Supabase S3-compatible endpoint
 - `SUPABASE_S3_REGION`: Supabase project region
 - `SUPABASE_S3_ACCESS_KEY_ID`, `SUPABASE_S3_SECRET_ACCESS_KEY`: S3 credentials
 - `EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend`
-- `EMAIL_HOST`, `EMAIL_PORT=587`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`
+- `EMAIL_HOST`, `EMAIL_PORT` (587 commonly used locally; on Render Free ports 25/465/587 are blocked—set a provider-supported reachable port only after verification), `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`
 - `EMAIL_USE_TLS=True`, `DEFAULT_FROM_EMAIL`
 
 Store credentials only in the hosting provider's environment configuration.
@@ -194,3 +194,20 @@ above, verify the deployed revision rather than a local build:
 
 Do not mark Issue #44 complete until all owner-dependent external checks have
 been executed and recorded against a real staging host.
+
+
+## Production follow-on (Issue #50)
+
+Production hosting on the existing Render service `curator-class-forum` is
+documented in [production-deployment-runbook.md](./production-deployment-runbook.md).
+That runbook starts with an **existing-service audit**, carries forward the
+legacy CoR filesystem audit from this document and
+[cor-storage-operations.md](./cor-storage-operations.md), uses manual migrations
+on Render Free (pre-deploy commands require paid instances), and records live
+evidence in [production-smoke-test-record.md](./production-smoke-test-record.md).
+
+Render Free blocks outbound SMTP on ports 25, 465, and 587. Production email
+must use a provider-supported reachable port or an HTTPS API, and must be
+verified by actual message receipt—not by configuration alone. Render Free
+filesystems are ephemeral; do not rely on local CoR files without durable
+storage and a completed legacy-reference audit.
