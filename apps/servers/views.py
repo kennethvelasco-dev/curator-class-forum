@@ -155,12 +155,11 @@ def server_request(request):
         return _render_server_request(request, ServerRequestForm())
 
     if not getattr(settings, "PRIVATE_COR_UPLOADS_ENABLED", True):
-        form = ServerRequestForm()
-        form.add_error(
-            None,
-            "CoR uploads are temporarily disabled during the storage audit. "
-            "New submissions are not being accepted.",
+        messages.error(
+            request,
+            "CoR uploads are temporarily disabled",
         )
+        form = ServerRequestForm()
         return _render_server_request(request, form, status=503)
 
     form = ServerRequestForm(request.POST, request.FILES)
@@ -239,12 +238,11 @@ def join_request(request):
         return _render_join_request(request, JoinRequestForm(request=request))
 
     if not getattr(settings, "PRIVATE_COR_UPLOADS_ENABLED", True):
-        form = JoinRequestForm(request=request)
-        form.add_error(
-            None,
-            "CoR uploads are temporarily disabled during the storage audit. "
-            "New submissions are not being accepted.",
+        messages.error(
+            request,
+            "CoR uploads are temporarily disabled",
         )
+        form = JoinRequestForm(request=request)
         return _render_join_request(request, form, status=503)
 
     form = JoinRequestForm(request.POST, request.FILES, request=request)

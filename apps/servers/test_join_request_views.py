@@ -277,13 +277,14 @@ class JoinRequestUploadCutoffTests(TestCase):
 
         response = self.client.post(
             self.submit_url,
-            self.join_data(),
+            self.join_data(cor_file=make_upload("not-a-pdf.txt")),
         )
 
         self.assertEqual(response.status_code, 503)
         self.assertContains(
             response,
             "CoR uploads are temporarily disabled",
+            status_code=503,
         )
         self.assertEqual(JoinRequest.objects.count(), 0)
         self.assertEqual(list(Path(self.storage_dir.name).iterdir()), [])

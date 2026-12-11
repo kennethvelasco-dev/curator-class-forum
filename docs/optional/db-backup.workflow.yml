@@ -80,9 +80,11 @@ jobs:
           pass_file="$RUNNER_TEMP/backup-passphrase"
           dump_path="$RUNNER_TEMP/curator-$stamp.dump"
           list_path="$RUNNER_TEMP/curator-$stamp.list"
+          pg_dump_stderr="$RUNNER_TEMP/pg-dump.stderr"
           gpg_path="$GITHUB_WORKSPACE/curator-$stamp.dump.gpg"
           cleanup() {
-            rm -f "$pass_file" "$ca_file" "$dump_path" "$list_path"
+            rm -f "$pass_file" "$ca_file" "$dump_path" "$list_path" \
+              "$pg_dump_stderr"
           }
           # Clean sensitive/intermediate files on success, command failure, or
           # normal shell exit. The encrypted artifact is intentionally retained.
@@ -218,7 +220,21 @@ jobs:
           # PGSSLMODE enforces verify-full when DATABASE_URL has no sslmode.
           export PGSSLMODE="verify-full"
           bin="/usr/lib/postgresql/${PG_MAJOR}/bin"
-          "$bin/pg_dump" --format=custom --schema=public --no-owner --file "$dump_path" "$DATABASE_URL"
+          # pg_dump diagnostics can contain connection credentials. Capture
+          # stderr in a restrictive temporary file and emit only a structural
+          # failure diagnostic. The cleanup trap removes this file on every
+          # exit path.
+          : > "$pg_dump_stderr"
+          chmod 600 "$pg_dump_stderr"
+          if "$bin/pg_dump" --format=custom --schema=public --no-owner \
+            --file "$dump_path" "$DATABASE_URL" 2>"$pg_dump_stderr"; then
+            :
+          else
+            pg_dump_status=$?
+            echo "Error: pg_dump failed with exit status ${pg_dump_status}; " \
+              "raw PostgreSQL diagnostics suppressed." >&2
+            exit "$pg_dump_status"
+          fi
           # Inventory only — not a restore test
           "$bin/pg_restore" --list "$dump_path" > "$list_path"
           # Never echo the passphrase; restrictive perms via umask 077 above.

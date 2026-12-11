@@ -100,6 +100,22 @@ Against the **target** database (production Supabase), complete the legacy-refer
 3. Classify cases A–E per cor-storage-operations.
 4. Keep filesystem root available for reads/deletions while any `fs:` or verified legacy bare references remain pending review/cleanup.
 5. Do **not** enable `supabase_s3` as the sole backend for production acceptance while unresolved filesystem-only references would break downloads/deletions.
+6. Before any deployment that could discard the running instance's local files,
+   create a **non-destructive** inventory of database references and storage
+   objects. Record the reference, backend, object existence, size, and
+   verification status without deleting or overwriting an original.
+7. Identify objects that exist only on the running Render instance. Do not
+   assume that a database reference proves that its object exists.
+8. Copy every instance-only object to durable storage outside the Render Free
+   instance. Preserve the original object during this copy; never move, delete,
+   or overwrite it as part of inventory or preservation.
+9. Verify each preserved object can be retrieved from durable storage and
+   matches its database reference by an immutable identifier such as a
+   byte-for-byte hash and size. Keep the verification record without exposing
+   CoR contents or credentials.
+10. If any instance-only object cannot be copied and verified, stop the
+    deployment procedure and document the unresolved data-loss risk. Do not
+    claim that existing CoRs will survive redeployment without evidence.
 
 **Do not change the existing production `PRIVATE_COR_STORAGE_BACKEND` before completing the legacy CoR filesystem-reference audit.** Do not synchronize a Blueprint that changes the existing backend prematurely. Only change the backend after existing filesystem references have been accounted for and the migration decision has been approved. After any Blueprint synchronization, verify the actual Dashboard value still matches the intended backend.
 
@@ -118,34 +134,79 @@ Against the **target** database (production Supabase), complete the legacy-refer
 
 Synthetic test PDFs only. Never real student CoRs.
 
-### 3.4 CoR upload cutoff during the audit-to-cutover window
+### 3.4 CoR upload cutoff and first-rollout bootstrap
 
-CodeRabbit Finding 2 requires a way to stop new CoR submissions during the legacy audit-to-cutover window while preserving authorized CoR retrieval. The application now supports a configurable upload cutoff through the `PRIVATE_COR_UPLOADS_ENABLED` setting.
+The application supports a configurable upload cutoff through the
+`PRIVATE_COR_UPLOADS_ENABLED` setting. The runbook baseline SHA
+`0b459e92d3b78002242e2b343c6200bc43f338c5` predates that enforcement code,
+so a deployed release from that baseline ignores the setting in both submission
+views.
 
 **Configuration setting:**
 
 - `PRIVATE_COR_UPLOADS_ENABLED` — Boolean, defaults to `True`. When set to `False`, new CoR submissions through both `servers:server_request` (POST) and `servers:join_request` (POST) are rejected with a 503 response. CoR retrieval views (`servers:join_request_cor` GET, `servers:server_request_cor` GET) continue to work for authorized verifiers. No model changes or migrations are required.
 
-**Operator procedure for the audit-to-cutover window:**
+**First rollout (the deployed SHA may not support the setting):**
 
-1. **Before the audit begins:** Set `PRIVATE_COR_UPLOADS_ENABLED=False` in the production environment (Render Dashboard env var or local `.env` for trusted-machine commands). This blocks all new CoR submissions immediately.
+1. Record the actual deployed SHA from the Render Dashboard. A live Dashboard
+   SHA is required; do not infer it from the repository baseline or a merge.
+2. Preserve and verify all existing CoRs using the non-destructive procedure
+   in section 3.2 before any potentially destructive deployment.
+3. If the deployed SHA predates the enforcement code, establish a real,
+   verified control that prevents new uploads **before** deploying the
+   enforcement code. The current repository and runbook do not provide such a
+   control. `PRIVATE_COR_UPLOADS_ENABLED=False` is ignored by older code, and
+   no supported Render maintenance-mode or independent upload cutoff is
+   documented here.
+4. If no verified control exists, **block the first rollout**. Do not deploy
+   enforcement code blindly and do not claim that a local `.env` file
+   activates production behavior.
+5. If a verified control is established, deploy the compatible enforcement
+   code, then apply `PRIVATE_COR_UPLOADS_ENABLED=False` through the actual
+   Render production configuration.
+6. Trigger the service deployment/restart required by the actual Render
+   configuration and wait for deployment completion. Changing an environment
+   variable with "Save only" is not evidence that the running service changed.
+7. Verify both submission paths return HTTP 503 with the
+   "CoR uploads are temporarily disabled" message and create no database
+   records or storage objects.
+8. Verify authorized retrieval remains available and unauthorized retrieval
+   remains denied.
+9. Keep the cutoff active through the audit, backup, migration, and recovery
+   process.
 
-2. **Verify the cutoff:** Attempt a test submission through both the server-request and join-request forms. Both must return 503 with the "CoR uploads are temporarily disabled" message. Confirm no new CoR objects are created in storage.
+**Subsequent deployments (enforcement code is already deployed):**
 
-3. **During the audit:** Complete the legacy-reference audit in section 3.2. Authorized verifiers (active President, platform Admin) can still retrieve existing CoRs through the retrieval views. Unauthorized retrieval remains rejected.
-
-4. **After the audit is complete and durable storage is verified:**
+1. Apply `PRIVATE_COR_UPLOADS_ENABLED=False` through the actual Render
+   production configuration, not a local `.env` file.
+2. Trigger the service deployment/restart required by the actual Render
+   configuration and wait for deployment completion.
+3. Verify both submission paths return HTTP 503, no records or storage objects
+   are created, and authorized retrieval remains available.
+4. During the audit, complete the legacy-reference audit in section 3.2.
+   Authorized verifiers can still retrieve existing CoRs; unauthorized
+   retrieval remains rejected.
+5. After the audit is complete and durable storage is verified:
    - If switching to `supabase_s3`: Set `PRIVATE_COR_STORAGE_BACKEND=supabase_s3` only after all existing filesystem references have been accounted for and the migration decision is explicitly approved.
    - Set `PRIVATE_COR_UPLOADS_ENABLED=True` to re-enable new CoR submissions.
    - Verify a test submission succeeds through both paths.
    - Verify authorized CoR retrieval still works.
 
-5. **Do not** change `PRIVATE_COR_STORAGE_BACKEND` before completing the legacy CoR filesystem-reference audit. Do not synchronize a Blueprint that changes the backend prematurely.
+**Do not** change `PRIVATE_COR_STORAGE_BACKEND` before completing the legacy
+CoR filesystem-reference audit. Do not synchronize a Blueprint that changes
+the backend prematurely.
+
+`PRIVATE_COR_UPLOADS_ENABLED` blocks only the two submission POST paths. It
+does **not** block approval, rejection, CoR deletion, server deletion, cleanup
+commands, or other database writes. A complete mutation cutoff is required
+before backup/recovery procedures; see section 5.4.
 
 **Rejected approaches (do not use):**
 
 - Unsetting `PRIVATE_COR_STORAGE_BACKEND` or assigning an unsupported value: causes settings validation failure at startup, not a safe upload-only cutoff.
-- Suspending the entire service: would make existing CoRs unavailable to authorized verifiers.
+- Suspending the entire service: would make existing CoRs unavailable to
+  authorized verifiers and is not a verified independent upload cutoff in
+  this runbook.
 
 ---
 
@@ -207,7 +268,12 @@ Before rollout:
 
 1. Compare the **currently deployed** release with the **pending** migration state.
 2. Confirm whether the old worker can read/write against the **post-migration** schema (compatibility triggers and nullability are intentional for this path).
-3. If old workers would fail against the new schema (or you are repairing a broken intermediate state), **stop/drain traffic** using the hosting provider's controls (suspend / manual deploy pause / temporary maintenance) **before** applying the migration. Migration notes or a successful command are not proof that workers stopped.
+3. If old workers would fail against the new schema (or you are repairing a
+   broken intermediate state), stop all database and storage mutations before
+   applying the migration. The current repository cannot prove that a
+   provider control exists or that it stops every write path. If no verified
+   complete mutation cutoff is available, block the migration; do not invent
+   a maintenance mode or assume that a service suspension is supported.
 4. After migrate, verify **both**:
    - the **new** deploy commit, and
    - the intended **rollback** app release,
@@ -219,18 +285,45 @@ Before rollout:
 | Scenario | Procedure summary |
 | --- | --- |
 | Empty database (first migrate) | Backup recommended; serialized migration from a trusted machine |
-| Existing database with data | Disable Auto Deploy → apply write cutoff → verified backup → `migrate --plan` → rehearse on a **separate** PostgreSQL DB → stop/drain if incompatible → serialized migrate → deploy matching app → verify new + rollback release → restore traffic → re-enable Auto Deploy |
+| Existing database with data | Disable Auto Deploy → apply and verify a **complete mutation cutoff** → verified backup → `migrate --plan` → rehearse on a **separate** PostgreSQL DB → keep the complete cutoff active if old workers are incompatible → serialized migrate → deploy matching app → verify new + rollback release → restore traffic → re-enable Auto Deploy |
 | Routine deploy, no pending migrations | Deploy only; record SHA |
-| Failed migration | Stop; maintain write cutoff; restore from backup if schema partially applied and not recoverable; never drop production DB |
-| Rollback after migrate succeeded | App rollback only if schema remains compatible; otherwise restore DB from backup or forward-fix; maintain write cutoff during restore |
+| Failed migration | Stop; maintain the complete mutation cutoff; restore from backup only if the cutoff is verified from backup through restore; never drop production DB |
+| Rollback after migrate succeeded | App rollback only if schema remains compatible; otherwise restore DB from backup or forward-fix; maintain the complete mutation cutoff during restore |
 
 ### 5.4 Controlled procedure (existing DB)
 
 **Migration execution is serialized.** Exactly one designated operator executes production migrations. Multiple operators must not run migration commands concurrently. Before executing, check the migration state with `showmigrations`; if another operator reports that a migration has already completed, verify the current state with `showmigrations` before taking any action.
 
 1. Disable Render Auto Deploy before publishing a migration-dependent commit to the deployment branch.
-2. Apply the production write cutoff: set `PRIVATE_COR_UPLOADS_ENABLED=False`. This blocks new CoR submissions through both `servers:server_request` (POST) and `servers:join_request` (POST) while keeping public reads and authorized CoR retrieval available. Do not suspend the Render service if doing so would prevent deployment.
-3. Confirm that CoR uploads have been disabled (attempt a test submission through both paths; both must return 503). Maintain the write cutoff until migration succeeds or any necessary restore has completed.
+2. Apply a **complete mutation cutoff** before taking the rollback backup.
+   `PRIVATE_COR_UPLOADS_ENABLED=False` is not sufficient: it blocks only
+   `servers:server_request` and `servers:join_request` POST submissions.
+   It does not block:
+   - `servers:decide_server_request` or `servers:decide_join_request` POST
+     decisions;
+   - server deletion;
+   - `cleanup_pending_cor_files` or any other CoR cleanup operation;
+   - role changes, presidency transfer, or other database writes.
+
+   The current repository has no tested mechanism that can safely stop all of
+   these mutations while leaving reads and authorized CoR retrieval available.
+   **Do not take the backup or proceed with migration until a real, tested,
+   provider-supported or application-level complete mutation cutoff exists.**
+   A maintenance-mode or service-suspension feature must not be invented or
+   assumed from this runbook.
+3. When a complete cutoff is implemented or verified, record exactly:
+   - **Activation:** the actual environment/configuration or provider control
+     used to stop every write path;
+   - **Verification:** test every mutation path above and confirm it is denied,
+     while read-only access and authorized CoR retrieval remain available;
+   - **Maintenance:** keep the cutoff active from before backup through
+     rehearsal, migration, deployment, and any restore/recovery;
+   - **Lift:** remove the cutoff only after migration or recovery succeeds,
+     database/storage consistency is verified, and the operator records the
+     evidence.
+
+   The current procedure cannot satisfy these requirements. If the cutoff
+   mechanism is absent or cannot be verified, stop and document the blocker.
 4. **Backup** Supabase (dashboard export or encrypted `pg_dump` offline). Record backup id/time (Asia/Manila).
 5. From a trusted machine with production settings (never commit `.env`):
    `python manage.py showmigrations`
@@ -238,11 +331,14 @@ Before rollout:
 6. **Rehearse** on a separate PostgreSQL database restored from that backup (**not SQLite**).
 7. **After rehearsal, restore the production database connection settings** from the recorded production identity. Verify the production hostname and database name against the recorded production identity. Derive the Supabase project reference from the DATABASE_URL pooler username (the `postgres.<project-ref>` portion before `.pooler.supabase.com`) and compare it against the recorded Supabase project identity. Verify `sslmode=verify-full` and the intended production CA certificate path. Establish an actual database connection and verify the connected database identity before proceeding. Never print database passwords or the full connection URI.
 
-   **Supabase project reference verification (no secrets):** From a trusted machine with `DATABASE_URL` configured, run:
+   **Effective Django database identity and Supabase project reference
+   verification (no secrets):** From a trusted machine with production
+   `DATABASE_URL` configured, run:
 
    ```bash
    python manage.py shell <<'PY'
    import os
+   from django.conf import settings
    from urllib.parse import urlparse
 
    database_url = os.environ.get("DATABASE_URL", "")
@@ -254,11 +350,44 @@ Before rollout:
    else:
        print("Supabase project reference: not derivable from pooler username")
    print(f"Database host: {parsed.hostname}")
-   print(f"Database name: {parsed.path.lstrip('/') if parsed.path else 'not set'}")
+   database = settings.DATABASES["default"]
+   print(f"Effective Django database name: {database['NAME']}")
+   options = database.get("OPTIONS", {})
+   print(f"Configured SSL mode: {options.get('sslmode', 'not set')}")
+   print(f"Configured CA path: {options.get('sslrootcert', 'not set')}")
    PY
    ```
 
-   Compare the printed project reference with the recorded Supabase project identity before proceeding.
+   Compare the printed project reference, effective Django database name,
+   hostname, SSL mode, and CA path with the recorded production identity.
+   Confirm that the project reference and database name do **not** match the
+   recorded staging identity. Any mismatch aborts the procedure.
+
+   **Separate actual connected database identity check:** After the effective
+   settings check succeeds, establish a real connection and print only the
+   connected database name and SSL status:
+
+   ```bash
+   python manage.py shell <<'PY'
+   from django.db import connection
+
+   connection.ensure_connection()
+   with connection.cursor() as cursor:
+       cursor.execute(
+           "SELECT current_database(), ssl "
+           "FROM pg_stat_ssl "
+           "WHERE pid = pg_backend_pid();"
+       )
+       database_name, ssl_status = cursor.fetchone()
+   print(f"Connected database name: {database_name}")
+   print(f"Connected SSL status: {ssl_status}")
+   PY
+   ```
+
+   Compare the connected database name with the effective Django database
+   name and the recorded production identity. A successful connection with
+   `sslmode=verify-full` and the intended CA path is the CA-verification
+   evidence; do not infer verification from a successful migration command.
 8. Run `python manage.py showmigrations` and `python manage.py migrate --plan` only after the production connection verification in step 7 succeeds.
 9. Apply the migration from the trusted operator machine:
    `python manage.py migrate --noinput`
@@ -268,9 +397,14 @@ Before rollout:
 12. Deploy the application commit that matches the migrated schema.
 13. Verify current release **and** intended rollback release against the DB (announcement read/write) before restoring traffic.
 14. Restore traffic only after successful verification.
-15. Re-enable CoR uploads: set `PRIVATE_COR_UPLOADS_ENABLED=True`. Verify a test submission succeeds through both paths.
+15. Lift the complete mutation cutoff only after all migration/recovery
+    verification succeeds. Re-enable CoR uploads separately with
+    `PRIVATE_COR_UPLOADS_ENABLED=True` and verify a test submission succeeds
+    through both paths.
 16. Re-enable Auto Deploy only when the deployment and migration sequencing is safe.
-17. On failure: do not invent production fixes; restore from backup if required.
+17. On failure: do not invent production fixes. Maintain the complete mutation
+    cutoff and restore from backup only if the backup/recovery procedure has
+    a verified cutoff from backup through restore completion.
 
 Free Render has no Shell: all of the above runs from your machine (or controlled CI), not from a Render one-off **[Docs]**.
 
@@ -286,7 +420,9 @@ Column alterations and trigger installation can hold locks that affect live anno
 
 Whenever `0005` or `0006` alterations are executed against a live database:
 
-- Apply the production write cutoff before the migration (suspend/drain traffic, confirm writes have stopped).
+- Apply and verify a complete mutation cutoff before the migration. The
+  current repository has no mechanism that can prove every write path stopped;
+  if the cutoff cannot be verified, block the migration.
 - Keep the cutoff in place until the migration completes and the new schema is verified.
 - Verify both the new deploy commit and the intended rollback release can read/write announcements against the migrated schema before restoring traffic.
 
@@ -296,8 +432,11 @@ Do not drop the compatibility `server_id` column or force `submission_id` non-nu
 
 Before restoring any pre-deployment backup:
 
-1. Suspend or drain application traffic using Render's hosting controls.
-2. Confirm that application writes have stopped.
+1. Apply and verify a complete mutation cutoff. The current repository cannot
+   prove that a provider control stops every database and storage write.
+   If the cutoff is absent or unverified, block recovery.
+2. Confirm that application writes have stopped through the mutation-path
+   verification described in section 5.4.
 3. Restore the backup.
 4. Verify database integrity and migration state (`showmigrations`).
 5. Verify CoR storage references remain consistent. Restoring PostgreSQL does **not** automatically restore or reconcile separately stored CoR objects.

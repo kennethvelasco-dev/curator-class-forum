@@ -183,6 +183,40 @@ successful connection and verification of all of the following:
    `.pooler.supabase.com`) and compare it against the recorded Supabase project
    identity. Do not print passwords or the complete connection URL.
 
+**Obtainable CA-verification evidence:** A successful `migrate` command does
+not print whether libpq verified the server certificate. Before migration,
+run a separate Django connection check that prints only the effective database
+name, SSL mode, CA path, and actual connected database identity:
+
+```bash
+python manage.py shell <<'PY'
+from django.conf import settings
+from django.db import connection
+
+database = settings.DATABASES["default"]
+options = database.get("OPTIONS", {})
+print(f"Effective Django database name: {database['NAME']}")
+print(f"Configured SSL mode: {options.get('sslmode', 'not set')}")
+print(f"Configured CA path: {options.get('sslrootcert', 'not set')}")
+
+connection.ensure_connection()
+with connection.cursor() as cursor:
+    cursor.execute(
+        "SELECT current_database(), ssl "
+        "FROM pg_stat_ssl "
+        "WHERE pid = pg_backend_pid();"
+    )
+    database_name, ssl_status = cursor.fetchone()
+print(f"Connected database name: {database_name}")
+print(f"Connected SSL status: {ssl_status}")
+PY
+```
+
+The effective SSL mode must be `verify-full`, the CA path must be the intended
+local file, and the connection check must succeed. That successful connection
+is the CA-verification evidence; `SHOW ssl` or `\conninfo` alone proves TLS
+encryption but does not prove certificate verification.
+
 **Abort conditions:** Abort the procedure if the connection is SQLite, points to
 production, or cannot be verified. The operator must compare the actual
 connection identity (hostname, database name, SSL mode, CA path, Supabase

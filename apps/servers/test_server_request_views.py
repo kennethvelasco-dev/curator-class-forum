@@ -459,25 +459,30 @@ class ServerRequestUploadCutoffTests(TestCase):
         )
         self.url = reverse("servers:server_request")
 
-    def post_valid_request(self):
+    def post_valid_request(self, **overrides):
+        data = {
+            "proposed_name": "Computer Science",
+            "proposed_section": "3A",
+            "cor_file": make_upload(),
+        }
+        data.update(overrides)
         return self.client.post(
             self.url,
-            {
-                "proposed_name": "Computer Science",
-                "proposed_section": "3A",
-                "cor_file": make_upload(),
-            },
+            data,
         )
 
     def test_uploads_disabled_rejects_server_request_submission(self):
         self.client.force_login(self.user)
 
-        response = self.post_valid_request()
+        response = self.post_valid_request(
+            cor_file=make_upload("not-a-pdf.txt"),
+        )
 
         self.assertEqual(response.status_code, 503)
         self.assertContains(
             response,
             "CoR uploads are temporarily disabled",
+            status_code=503,
         )
         self.assertEqual(ServerRequest.objects.count(), 0)
         self.assertEqual(list(Path(self.storage_dir.name).iterdir()), [])
