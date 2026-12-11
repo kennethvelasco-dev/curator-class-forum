@@ -118,6 +118,32 @@ Against the **target** database (production Supabase), complete the legacy-refer
 
 Synthetic test PDFs only. Never real student CoRs.
 
+### 3.4 CoR upload cutoff during the audit-to-cutover window
+
+CodeRabbit Finding 2 requires a way to stop new CoR submissions during the legacy audit-to-cutover window while preserving authorized CoR retrieval. The following application inspection was performed before proposing any operational control.
+
+**Inspected routes and configuration:**
+
+- `PRIVATE_COR_STORAGE_BACKEND` supports only `filesystem` and `supabase_s3` (`config/storage_settings.py`). An unsupported value causes settings validation to fail at startup (`ImproperlyConfigured`). It is not an upload-only cutoff and must not be used as one.
+- CoR submission views: `servers:server_request` (POST) and `servers:join_request` (POST) in `apps/servers/views.py`. Both write CoR objects through `save_cor()`.
+- CoR retrieval views: `servers:join_request_cor` (GET) and `servers:server_request_cor` (GET), restricted to the active President or platform Admin respectively. Authorized verifiers must retain access to existing CoRs.
+- No upload-disable environment variable exists in the application code.
+- No edge proxy or access-control layer exists in the application that can block only POST submissions while preserving GET retrieval.
+
+**Operational blocker (reported, not fabricated):**
+
+No verified upload-only control exists in the application. The following approaches were considered and rejected:
+
+- Unsetting `PRIVATE_COR_STORAGE_BACKEND` or assigning an unsupported value: causes settings validation failure, not a safe upload-only cutoff. Rejected.
+- Suspending the entire service: would make existing CoRs unavailable to authorized verifiers. Rejected as the default solution.
+- Inventing an upload-disable environment variable: not present in the application. A minimal application-level upload-disable feature would require separate approval and is not implemented in this task.
+
+**Required operator action:**
+
+Until an upload-only control is implemented and approved, treat new CoR submissions as a manual operational risk during the audit-to-cutover window. CoR upload functionality must remain unavailable if durable private storage cannot be verified (see section 3.3).
+
+After the legacy CoR filesystem-reference audit is complete and durable storage is configured and verified, new CoR uploads must use durable private storage. The application must not silently fall back to ephemeral Render filesystem storage for new submissions.
+
 ---
 
 ## 4. Environment variables (names only)
@@ -207,15 +233,18 @@ Before rollout:
    `python manage.py showmigrations`
    `python manage.py migrate --plan`
 6. **Rehearse** on a separate PostgreSQL database restored from that backup (**not SQLite**).
-7. Apply the migration from the trusted operator machine:
+7. **After rehearsal, restore the production database connection settings** from the recorded production identity. Verify the production hostname and database name against the recorded production identity. Verify `sslmode=verify-full` and the intended production CA certificate path. Establish an actual database connection and verify the connected database identity before proceeding.
+8. Run `python manage.py showmigrations` and `python manage.py migrate --plan` only after the production connection verification in step 7 succeeds.
+9. Apply the migration from the trusted operator machine:
    `python manage.py migrate --noinput`
-8. Confirm migration state: `python manage.py showmigrations`
-9. Verify migration and application integrity (announcement read/write on migrated schema).
-10. Deploy the application commit that matches the migrated schema.
-11. Verify current release **and** intended rollback release against the DB (announcement read/write) before restoring traffic.
-12. Restore traffic only after successful verification.
-13. Re-enable Auto Deploy only when the deployment and migration sequencing is safe.
-14. On failure: do not invent production fixes; restore from backup if required.
+   Run this only after the operator confirms the target is production. Never allow a successful rehearsal migration to be mistaken for a successful production migration. Never print database passwords or the full connection URI.
+10. Confirm migration state: `python manage.py showmigrations`
+11. Verify migration and application integrity (announcement read/write on migrated schema).
+12. Deploy the application commit that matches the migrated schema.
+13. Verify current release **and** intended rollback release against the DB (announcement read/write) before restoring traffic.
+14. Restore traffic only after successful verification.
+15. Re-enable Auto Deploy only when the deployment and migration sequencing is safe.
+16. On failure: do not invent production fixes; restore from backup if required.
 
 Free Render has no Shell: all of the above runs from your machine (or controlled CI), not from a Render one-off **[Docs]**.
 

@@ -113,6 +113,78 @@ trusted operator machine rather than through a pre-deploy command.
 Keep PostgreSQL `sslmode=verify-full` enabled. Do not replace it with `require`
 or disable certificate verification to work around CA provisioning errors.
 
+## Local staging database configuration
+
+Before running `showmigrations`, `migrate --plan`, or `migrate` against staging,
+explicitly configure the operator's local environment to use the intended staging
+PostgreSQL database. A clean checkout can otherwise use SQLite, allowing
+migrations to succeed against the wrong database.
+
+### Required environment variables
+
+Configure the local environment with the staging PostgreSQL connection settings:
+
+- `DATABASE_URL`: Staging PostgreSQL URL with `sslmode=verify-full`. URL-encode
+  special characters in the username and password. Do not include real
+  credentials or example secrets in this runbook.
+- `POSTGRES_SSLMODE=verify-full`
+- `POSTGRES_SSLROOTCERT`: Absolute local path to the staging CA certificate
+  file, obtained from the Supabase project connection settings and stored
+  securely outside the repository. Do not commit the certificate to the
+  repository.
+
+### PowerShell instructions (Windows)
+
+```powershell
+# Configure staging PostgreSQL connection (replace placeholders with actual values)
+$env:DATABASE_URL = "<staging-postgresql-url-with-sslmode=verify-full>"
+$env:POSTGRES_SSLMODE = "verify-full"
+$env:POSTGRES_SSLROOTCERT = "<absolute-local-path-to-staging-ca.pem>"
+
+# Verify the connection identity before any migration command
+python manage.py dbshell
+# In the psql prompt:
+#   SELECT version();          -- verify PostgreSQL engine
+#   SELECT current_database(); -- verify staging database name
+#   SHOW ssl;                  -- verify SSL is enabled
+# \conninfo                   -- verify full connection identity
+```
+
+### POSIX shell instructions (Linux/macOS)
+
+```bash
+# Configure staging PostgreSQL connection (replace placeholders with actual values)
+export DATABASE_URL="<staging-postgresql-url-with-sslmode=verify-full>"
+export POSTGRES_SSLMODE=verify-full
+export POSTGRES_SSLROOTCERT="/absolute/local/path/to/staging-ca.pem"
+
+# Verify the connection identity before any migration command
+python manage.py dbshell
+# In the psql prompt:
+#   SELECT version();          -- verify PostgreSQL engine
+#   SELECT current_database(); -- verify staging database name
+#   SHOW ssl;                  -- verify SSL is enabled
+# \conninfo                   -- verify full connection identity
+```
+
+### Mandatory connection verification before migrations
+
+Before running `showmigrations`, `migrate --plan`, or `migrate`, require a
+successful connection and verification of all of the following:
+
+1. **Database engine**: Confirmed as PostgreSQL (not SQLite).
+2. **Expected staging hostname**: Matches the recorded staging project identity.
+3. **Expected staging database name**: Matches the recorded staging project identity.
+4. **SSL mode**: `verify-full`.
+5. **Local CA certificate path**: Configured (`POSTGRES_SSLROOTCERT`) and points
+   to an existing, readable CA file.
+
+**Abort conditions:** Abort the procedure if the connection is SQLite, points to
+production, or cannot be verified. The operator must compare the actual
+connection identity (hostname, database name, SSL mode, CA path) with the
+recorded staging project identity before proceeding. Any mismatch aborts the
+procedure.
+
 ## Announcement migration deployment compatibility
 
 The announcement migration sequence preserves the original, shared
@@ -161,6 +233,88 @@ stopped. Take a database backup, apply the migration, then verify that both
 the current release and the intended rollback release can read/write
 announcements before restoring traffic.
 
+## CA verification evidence (staging)
+
+A successful `migrate` command does **not** itself print proof that certificate
+verification occurred. Migration success alone must not satisfy this evidence
+requirement. Use the following separate, reproducible verification procedure
+against the intended staging database.
+
+### Verification procedure
+
+Run the short Django shell snippet below from the operator's local machine,
+with `DATABASE_URL`, `POSTGRES_SSLMODE=verify-full`, and `POSTGRES_SSLROOTCERT`
+configured for the staging database (see Local staging database configuration).
+The snippet prints only non-secret values: no password, no full `DATABASE_URL`,
+no secret contents.
+
+```bash
+python manage.py shell --settings=config.settings_test <<'PY'
+import os
+from datetime import datetime, timezone
+from django.db import connection
+
+settings = connection.settings_dict
+
+print("=== CA Verification Evidence (Staging) ===")
+print(f"Verification timestamp: {datetime.now(timezone.utc).isoformat()}")
+print(f"Database engine: {settings.get('ENGINE', 'not set')}")
+print(f"Database host: {settings.get('HOST', 'not set')}")
+print(f"Database name: {settings.get('NAME', 'not set')}")
+
+options = settings.get('OPTIONS', {}) or {}
+sslmode = options.get('sslmode') or os.getenv('POSTGRES_SSLMODE', 'not set')
+print(f"Effective SSL mode: {sslmode}")
+
+sslrootcert = options.get('sslrootcert') or os.getenv('POSTGRES_SSLROOTCERT', '')
+ca_configured = bool(sslrootcert)
+print(f"CA file configured: {ca_configured}")
+if ca_configured:
+    print(f"CA file path: {sslrootcert}")
+    print(f"CA file exists: {os.path.exists(sslrootcert)}")
+
+print("Database connection: ", end="")
+try:
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT version();")
+        version = cursor.fetchone()[0]
+        print("successful")
+        print(f"PostgreSQL version: {version}")
+
+        cursor.execute("SHOW ssl;")
+        ssl_row = cursor.fetchone()
+        print(f"SSL enabled (server): {ssl_row[0] if ssl_row else 'not available'}")
+
+        cursor.execute(
+            "SELECT ssl, version, cipher FROM pg_stat_ssl WHERE pid = pg_backend_pid();"
+        )
+        ssl_info = cursor.fetchone()
+        if ssl_info:
+            print(f"TLS status: {ssl_info[0]}")
+            print(f"TLS protocol: {ssl_info[1]}")
+            print(f"TLS cipher: {ssl_info[2]}")
+        else:
+            print("TLS details: not available via pg_stat_ssl")
+except Exception as exc:  # noqa: BLE001
+    print(f"FAILED ({type(exc).__name__})")
+PY
+```
+
+### Evidence requirements
+
+The captured output must include:
+
+- Sanitized configured database hostname and database name (no credentials)
+- Effective SSL mode (`verify-full`)
+- Whether the CA file is configured and its local path
+- Successful database connection
+- PostgreSQL TLS status, protocol, and cipher where available
+- The verification timestamp
+
+A migration success message alone does **not** satisfy this requirement. The
+operator must record the evidence output above as part of the staging smoke
+test.
+
 ## Staging smoke test
 
 After Render has created the service and the owner has supplied the variables
@@ -172,8 +326,8 @@ above, verify the deployed revision rather than a local build:
    expected while `SECURE_SSL_REDIRECT=True`.
 3. Confirm the deployed worker version was verified compatible with the
    expanded announcement schema (or was stopped/drained for a legacy-schema
-   repair), and that manual migration output shows CA verification and
-   migrations completing without errors.
+   repair). Record CA verification evidence per the "CA verification evidence
+   (staging)" section — migration output alone does not satisfy this requirement.
 4. Register a test account and confirm `DEFAULT_FROM_EMAIL`/SMTP delivers a
    verification email to the inbox and that the verification link succeeds.
 5. Create a server/join request while signed in, upload a masked test PDF, and

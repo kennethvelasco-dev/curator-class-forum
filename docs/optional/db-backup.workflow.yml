@@ -115,17 +115,54 @@ jobs:
               print("Error: DATABASE_URL is empty", file=sys.stderr)
               sys.exit(1)
 
+          # Never print credentials, the full connection URI, or secret values.
+          # Only structural validation messages are emitted.
+
+          # Reject a raw fragment delimiter '#' anywhere in the URI.
+          # urlparse() and libpq disagree on fragment handling; fail closed.
+          if "#" in database_url:
+              print("Error: database URL must not contain a fragment",
+                    file=sys.stderr)
+              sys.exit(1)
+
+          # Locate the scheme:// prefix and split off the authority portion.
+          scheme_prefix = database_url.find("://")
+          if scheme_prefix < 0:
+              print("Error: database URL must include a scheme",
+                    file=sys.stderr)
+              sys.exit(1)
+
+          scheme = database_url[:scheme_prefix].lower()
+          if scheme not in ("postgres", "postgresql"):
+              print("Error: invalid database URL scheme", file=sys.stderr)
+              sys.exit(1)
+
+          after_scheme = database_url[scheme_prefix + 3:]
+
+          # The authority (userinfo@host:port) ends at the first '/', '?', or
+          # end of string. A raw '?' inside the authority means urlparse() and
+          # libpq would disagree about where the authority and query begin.
+          authority_end = len(after_scheme)
+          for delim in ("/", "?"):
+              idx = after_scheme.find(delim)
+              if idx != -1 and idx < authority_end:
+                  authority_end = idx
+
+          authority = after_scheme[:authority_end]
+          if "?" in authority:
+              print("Error: database URL must not contain a raw query "
+                    "delimiter in the authority portion",
+                    file=sys.stderr)
+              sys.exit(1)
+
+          # Parse with urlparse for hostname and query extraction.
           try:
               parsed = urlparse(database_url)
           except Exception:
               print("Error: cannot parse database URL", file=sys.stderr)
               sys.exit(1)
 
-          if parsed.scheme not in ("postgres", "postgresql"):
-              print("Error: invalid database URL scheme", file=sys.stderr)
-              sys.exit(1)
-
-          # Reject URLs without a valid hostname (empty or incomplete).
+          # Reject URLs without a valid hostname.
           if not parsed.hostname:
               print("Error: database URL has no valid hostname", file=sys.stderr)
               sys.exit(1)
@@ -141,11 +178,20 @@ jobs:
                             file=sys.stderr)
                       sys.exit(1)
 
-          # Parse query parameters with percent-decoding of names and values.
-          # parse_qs() already decodes parameter names; compare directly.
+          # Strict query-parameter allowlist: only sslmode is permitted.
+          # All other URI-level connection parameters (sslrootcert, service,
+          # servicefile, hostaddr, and any TLS or connection-routing overrides)
+          # are rejected because they can override pinned connection settings.
           query_params = parse_qs(parsed.query, keep_blank_values=True)
 
-          # Collect all sslmode values from decoded parameter names.
+          ALLOWED_QUERY_PARAMS = frozenset({"sslmode"})
+          for key in query_params:
+              if key not in ALLOWED_QUERY_PARAMS:
+                  print("Error: unsupported database URL query parameter",
+                        file=sys.stderr)
+                  sys.exit(1)
+
+          # Collect all sslmode values.
           sslmode_values = []
           for key in query_params:
               if key == "sslmode":
