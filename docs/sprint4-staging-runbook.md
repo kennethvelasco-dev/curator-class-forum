@@ -11,6 +11,15 @@ any `fs:` or verified legacy filesystem references remain. Switching the
 backend changes the destination for new uploads; it does not migrate or make
 existing filesystem references available from Supabase.
 
+During the audit-to-cutover window, pause new CoR submissions so a concurrent
+upload cannot create a reference that the audit missed. On releases that
+support `PRIVATE_COR_UPLOADS_ENABLED`, set it to `False` and verify both
+server-request and join-request POST paths return HTTP 503 without creating a
+request record or storage object; authorized retrieval must remain available.
+If the deployed release predates that setting, block the cutover until a
+verified independent upload cutoff exists. Do not delete or overwrite original
+objects during inventory, preservation, or migration.
+
 ## External verification (not claimed by code patches)
 
 1. Staging URL and revision recorded
@@ -372,7 +381,9 @@ above, verify the deployed revision rather than a local build:
 4. Register a test account and confirm `DEFAULT_FROM_EMAIL`/SMTP delivers a
    verification email to the inbox and that the verification link succeeds.
 5. Create a server/join request while signed in, upload a masked test PDF, and
-   confirm the stored reference is under private Supabase storage.
+   confirm the stored reference is under the actual configured durable private
+   backend (private Supabase storage or approved durable filesystem storage),
+   with the backend's durability and privacy properties verified.
 6. Approve or reject the request. Confirm the PDF is deleted immediately and
    that direct object URLs and unauthenticated requests cannot expose the CoR.
 7. Confirm static CSS/JavaScript assets return `200` over HTTPS with the

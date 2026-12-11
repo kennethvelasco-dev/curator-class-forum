@@ -484,7 +484,8 @@ Verify on the **actual** hostname (not the `.env.example` placeholder).
 
 - Backend remains the existing production value until section 3 audit and explicit approval; then `supabase_s3` if chosen.
 - Bucket private; no public object URLs.
-- Smoke with **synthetic** PDFs only (≤ 6 MB).
+- Smoke with **synthetic** PDFs only (≤ 6 MB), using the actual configured
+  backend and verifying its durability and privacy properties.
 - After approval/rejection, object must be deleted per product rules.
 - Unauthenticated / unauthorized fetch must fail.
 

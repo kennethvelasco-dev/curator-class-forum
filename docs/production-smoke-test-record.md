@@ -35,12 +35,12 @@ Local automated tests are not substitutes for live production checks.
 | 6 | Static assets | CSS/JS 200, correct content-type | | | |
 | 7 | `DEBUG` off | No debug error pages / toolbar | | | |
 | 8 | Database connectivity | App serves DB-backed pages; no SSL errors in logs | | | |
-| 9 | Migrations applied | `showmigrations` all applied for deployed SHA | | | |
+| 9 | Migration integrity | `showmigrations` all applied; application and intended rollback release remain compatible | | | |
 | 10 | Legacy CoR audit | Filesystem/`fs:`/bare refs accounted for; Free ephemeral disk risk documented | | | |
 | 11 | Registration | Synthetic institutional email can register | | | |
 | 12 | Email verification | Verification message **received** (inbox or spam noted) | | | |
 | 13 | Login / logout | Success path; wrong password fails clearly | | | |
-| 14 | Server create/join (if in scope) | Synthetic CoR PDF only | | | |
+| 14 | Server create/join (if in scope) | Synthetic CoR PDF only; normal enabled submission succeeds through the actual configured durable backend | | | |
 | 15 | CoR privacy | Unauthorized user cannot read another object | | | |
 | 16 | CoR deletion | Object removed after approve/reject | | | |
 | 17 | Announcements / notifications (if deployed) | Create dated announcement; notification visible | | | |
@@ -49,18 +49,21 @@ Local automated tests are not substitutes for live production checks.
 | 20 | Backup dump | Encrypted dump completed (manual or workflow) | | | |
 | 21 | Backup archive inventory | `pg_restore --list` succeeds (preliminary only) | | | |
 | 22 | Backup restore verification | Dump restored into a **separate disposable** PostgreSQL database; tables readable | | | |
+| 23 | CoR upload cutoff and retrieval | Both submission POST paths return HTTP 503 with no database record or storage object; authorized retrieval remains available and unauthorized retrieval remains denied | | | |
+| 24 | Durable private storage | Actual configured backend (private Supabase or approved durable filesystem) is durable and private; existing legacy references remain accessible | | | |
+| 25 | Database identity and TLS verification | Effective Django database name, actual connected database, Supabase project reference, production/staging separation, `verify-full`, and intended CA evidence all match recorded identities | | | |
 
 Row 22 remains **NOT TESTED** until an actual restore into a disposable database succeeds. Row 21 alone does not satisfy restore verification.
 
-**Acceptance gate:** No check may be marked PASS without recorded evidence in the Evidence / reference column. A check left blank or marked NOT TESTED blocks "Issue #50 complete" unless explicitly approved, justified, and recorded with the approving person and date. Email delivery (row 12) requires actual inbox receipt; backup restoration (row 22) requires a successful restore into a separate disposable PostgreSQL database; CoR durability and authorization checks require recorded verification against the live service.
+**Acceptance gate:** No check may be marked PASS without recorded evidence in the Evidence / reference column. A check left blank or marked NOT TESTED blocks "Issue #50 complete" unless explicitly approved, justified, and recorded with the approving person and date. Email delivery (row 12) requires actual inbox receipt; backup restoration (row 22) requires a successful restore into a separate disposable PostgreSQL database; CoR cutoff/retrieval (row 23), durable private storage (row 24), database identity/TLS (row 25), and migration integrity (row 9) require recorded live evidence.
 
 ## Local automated tests (not production)
 
 | Command | Result | Notes |
 | --- | --- | --- |
-| `python manage.py check` | | |
-| `python manage.py makemigrations --check --dry-run` | | |
-| Focused / full test suite | | |
+| `python manage.py check --settings=config.settings_test` | | |
+| `python manage.py makemigrations --check --dry-run --settings=config.settings_test` | | |
+| Focused / full test suite with `--settings=config.settings_test` | | |
 
 ## Deviations and Free-tier limitations observed
 

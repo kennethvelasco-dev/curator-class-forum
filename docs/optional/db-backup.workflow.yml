@@ -9,7 +9,7 @@
 #   1. Set PG_MAJOR below to the Supabase server's major version
 #      (run: psql "$DATABASE_URL" -c "show server_version;" — never commit the URL).
 #   2. Add repository secrets (private repo only):
-#        SUPABASE_DB_URL      session-pooler URL with sslmode=verify-full
+#        SUPABASE_DB_URL      session-pooler URL without query parameters
 #        SUPABASE_CA_PEM      Supabase CA certificate PEM contents
 #        BACKUP_PASSPHRASE    long random passphrase for GPG symmetric encryption
 #   3. Run once via "Run workflow", download the artifact, decrypt offline, and
@@ -78,13 +78,14 @@ jobs:
           stamp=$(date -u +%Y%m%d-%H%M)
           ca_file="$RUNNER_TEMP/supabase-ca.pem"
           pass_file="$RUNNER_TEMP/backup-passphrase"
+          pg_connect_env="$RUNNER_TEMP/pg-connect.env"
           dump_path="$RUNNER_TEMP/curator-$stamp.dump"
           list_path="$RUNNER_TEMP/curator-$stamp.list"
           pg_dump_stderr="$RUNNER_TEMP/pg-dump.stderr"
           gpg_path="$GITHUB_WORKSPACE/curator-$stamp.dump.gpg"
           cleanup() {
-            rm -f "$pass_file" "$ca_file" "$dump_path" "$list_path" \
-              "$pg_dump_stderr"
+            rm -f "$pass_file" "$ca_file" "$pg_connect_env" "$dump_path" \
+              "$list_path" "$pg_dump_stderr"
           }
           # Clean sensitive/intermediate files on success, command failure, or
           # normal shell exit. The encrypted artifact is intentionally retained.
@@ -104,16 +105,17 @@ jobs:
             exit 1
           fi
 
-          # Enforce PostgreSQL TLS verification for pg_dump.
-          # libpq honors sslmode from the connection URI over PGSSLMODE,
-          # so an explicit sslmode in DATABASE_URL must not weaken verification.
-          # Parse query parameters using Python's standard library. parse_qs()
-          # already percent-decodes names and values; no second decoding needed.
+          # Parse DATABASE_URL structurally and construct an explicit libpq
+          # environment. No URI is passed to pg_dump, so URI-level query
+          # parameters cannot override pinned TLS or routing settings.
+          export PG_CONNECT_ENV="$pg_connect_env"
           python3 - <<'PY'
-          import sys
           import os
           import re
-          from urllib.parse import urlparse, parse_qs
+          import shlex
+          import sys
+          from ipaddress import ip_address
+          from urllib.parse import unquote
 
           database_url = os.environ.get("DATABASE_URL", "")
           if not database_url:
@@ -123,102 +125,144 @@ jobs:
           # Never print credentials, the full connection URI, or secret values.
           # Only structural validation messages are emitted.
 
-          # Reject a raw fragment delimiter '#' anywhere in the URI.
-          # urlparse() and libpq disagree on fragment handling; fail closed.
-          if "#" in database_url:
-              print("Error: database URL must not contain a fragment",
-                    file=sys.stderr)
+          def fail(message):
+              print(f"Error: {message}", file=sys.stderr)
               sys.exit(1)
 
-          # Locate the scheme:// prefix and split off the authority portion.
+          if any(ch in ("\r", "\n", "\0") or not ch.isprintable()
+                 for ch in database_url):
+              fail("database URL contains control characters")
+          if "#" in database_url:
+              fail("database URL must not contain a fragment")
+          if "?" in database_url:
+              fail("database URL must not contain query parameters")
+
           scheme_prefix = database_url.find("://")
           if scheme_prefix < 0:
-              print("Error: database URL must include a scheme",
-                    file=sys.stderr)
-              sys.exit(1)
-
+              fail("database URL must include a scheme")
           scheme = database_url[:scheme_prefix].lower()
           if scheme not in ("postgres", "postgresql"):
-              print("Error: invalid database URL scheme", file=sys.stderr)
-              sys.exit(1)
+              fail("database URL scheme is unsupported")
 
           after_scheme = database_url[scheme_prefix + 3:]
+          authority, separator, database_path = after_scheme.partition("/")
+          if not separator or not authority or not database_path:
+              fail("database URL must include authority and database name")
+          if "/" in database_path:
+              fail("database URL database name is malformed")
+          if authority.count("@") != 1:
+              fail("database URL userinfo is malformed")
 
-          # The authority (userinfo@host:port) ends at the first '/', '?', or
-          # end of string. A raw '?' inside the authority means urlparse() and
-          # libpq would disagree about where the authority and query begin.
-          authority_end = len(after_scheme)
-          for delim in ("/", "?"):
-              idx = after_scheme.find(delim)
-              if idx != -1 and idx < authority_end:
-                  authority_end = idx
+          userinfo, host_port = authority.rsplit("@", 1)
+          if ":" not in userinfo:
+              fail("database URL must include username and password")
+          username, password = userinfo.split(":", 1)
+          if not username or not password:
+              fail("database URL username or password is empty")
 
-          authority = after_scheme[:authority_end]
-          if "?" in authority:
-              print("Error: database URL must not contain a raw query "
-                    "delimiter in the authority portion",
-                    file=sys.stderr)
-              sys.exit(1)
+          bracketed_host = host_port.startswith("[")
+          if bracketed_host:
+              closing_bracket = host_port.find("]")
+              if closing_bracket < 0:
+                  fail("database URL host is malformed")
+              host = host_port[1:closing_bracket]
+              remainder = host_port[closing_bracket + 1:]
+              if remainder:
+                  if not remainder.startswith(":") or ":" in remainder[1:]:
+                      fail("database URL port is malformed")
+                  port = remainder[1:]
+              else:
+                  port = "5432"
+          else:
+              if host_port.count(":") > 1:
+                  fail("database URL host is malformed")
+              host, delimiter, port = host_port.partition(":")
+              if not delimiter:
+                  port = "5432"
 
-          # Parse with urlparse for hostname and query extraction.
+          if not host or not port:
+              fail("database URL host or port is empty")
+          if not port.isdigit() or not 1 <= int(port) <= 65535:
+              fail("database URL port is invalid")
+
+          percent_encoding = re.compile(r"%(?![0-9a-fA-F]{2})")
+          for component in (username, password, host, database_path):
+              if percent_encoding.search(component):
+                  fail("database URL contains malformed percent encoding")
+
           try:
-              parsed = urlparse(database_url)
-          except Exception:
-              print("Error: cannot parse database URL", file=sys.stderr)
-              sys.exit(1)
+              decoded_username = unquote(
+                  username,
+                  encoding="utf-8",
+                  errors="strict",
+              )
+              decoded_password = unquote(
+                  password,
+                  encoding="utf-8",
+                  errors="strict",
+              )
+              decoded_host = unquote(
+                  host,
+                  encoding="utf-8",
+                  errors="strict",
+              )
+              decoded_database = unquote(
+                  database_path,
+                  encoding="utf-8",
+                  errors="strict",
+              )
+          except UnicodeDecodeError:
+              fail("database URL contains invalid UTF-8")
 
-          # Reject URLs without a valid hostname.
-          if not parsed.hostname:
-              print("Error: database URL has no valid hostname", file=sys.stderr)
-              sys.exit(1)
+          decoded_components = (
+              decoded_username,
+              decoded_password,
+              decoded_host,
+              decoded_database,
+          )
+          if any(
+              any(ch in ("\r", "\n", "\0") or not ch.isprintable()
+                  for ch in component)
+              for component in decoded_components
+          ):
+              fail("database URL contains control characters")
+          if not decoded_username or not decoded_password:
+              fail("database URL username or password is empty")
+          if not decoded_host or not decoded_database:
+              fail("database URL host or database name is empty")
+          if bracketed_host:
+              try:
+                  host_address = ip_address(decoded_host)
+              except ValueError:
+                  fail("database URL host is malformed")
+              if host_address.version != 6:
+                  fail("database URL host is malformed")
+          elif not re.fullmatch(r"[A-Za-z0-9.-]+", decoded_host):
+              fail("database URL host is malformed")
 
-          # Reject malformed percent encoding in the raw query string.
-          if parsed.query:
-              for match in re.finditer(r'%', parsed.query):
-                  remaining = parsed.query[match.start():]
-                  if (len(remaining) < 3
-                          or remaining[1] not in '0123456789abcdefABCDEF'
-                          or remaining[2] not in '0123456789abcdefABCDEF'):
-                      print("Error: malformed percent encoding in database URL",
-                            file=sys.stderr)
-                      sys.exit(1)
-
-          # Strict query-parameter allowlist: only sslmode is permitted.
-          # All other URI-level connection parameters (sslrootcert, service,
-          # servicefile, hostaddr, and any TLS or connection-routing overrides)
-          # are rejected because they can override pinned connection settings.
-          query_params = parse_qs(parsed.query, keep_blank_values=True)
-
-          ALLOWED_QUERY_PARAMS = frozenset({"sslmode"})
-          for key in query_params:
-              if key not in ALLOWED_QUERY_PARAMS:
-                  print("Error: unsupported database URL query parameter",
-                        file=sys.stderr)
-                  sys.exit(1)
-
-          # Collect all sslmode values.
-          sslmode_values = []
-          for key in query_params:
-              if key == "sslmode":
-                  sslmode_values.extend(query_params[key])
-
-          # Fail closed on duplicate sslmode parameters.
-          if len(sslmode_values) > 1:
-              print("Error: duplicate sslmode parameters in database URL",
-                    file=sys.stderr)
-              sys.exit(1)
-
-          # Fail closed on insecure sslmode values.
-          if len(sslmode_values) == 1:
-              sslmode_value = sslmode_values[0]
-              if sslmode_value != "verify-full":
-                  print("Error: database URL sslmode must be verify-full",
-                        file=sys.stderr)
-                  sys.exit(1)
+          connect_env = os.environ.get("PG_CONNECT_ENV", "")
+          if not connect_env:
+              fail("PG_CONNECT_ENV is not configured")
+          assignments = (
+              ("PGHOST", decoded_host),
+              ("PGPORT", port),
+              ("PGUSER", decoded_username),
+              ("PGPASSWORD", decoded_password),
+              ("PGDATABASE", decoded_database),
+          )
+          with open(connect_env, "w", encoding="utf-8") as env_file:
+              for name, value in assignments:
+                  env_file.write(f"export {name}={shlex.quote(value)}\n")
+          os.chmod(connect_env, 0o600)
           PY
 
-          # PGSSLMODE enforces verify-full when DATABASE_URL has no sslmode.
+          chmod 600 "$pg_connect_env"
+          source "$pg_connect_env"
+          unset PGHOSTADDR PGSERVICE PGSERVICEFILE PGOPTIONS
+          unset PGSSLCERT PGSSLKEY PGSSLCRL PGSSLCRLDIR
+          unset PGTARGETSESSIONATTRS
           export PGSSLMODE="verify-full"
+          export PGSSLROOTCERT="$ca_file"
           bin="/usr/lib/postgresql/${PG_MAJOR}/bin"
           # pg_dump diagnostics can contain connection credentials. Capture
           # stderr in a restrictive temporary file and emit only a structural
@@ -227,7 +271,7 @@ jobs:
           : > "$pg_dump_stderr"
           chmod 600 "$pg_dump_stderr"
           if "$bin/pg_dump" --format=custom --schema=public --no-owner \
-            --file "$dump_path" "$DATABASE_URL" 2>"$pg_dump_stderr"; then
+            --file "$dump_path" 2>"$pg_dump_stderr"; then
             :
           else
             pg_dump_status=$?
