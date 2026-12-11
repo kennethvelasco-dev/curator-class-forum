@@ -23,8 +23,11 @@
 name: Database backup (optional)
 
 on:
-  schedule:
-    - cron: "0 18 * * *" # 18:00 UTC = 02:00 Asia/Manila
+  # schedule:
+  #   - cron: "0 18 * * *" # 18:00 UTC = 02:00 Asia/Manila
+  #   # Uncomment ONLY after an offline restore test into a separate
+  #   # disposable PostgreSQL database succeeds. Do not enable scheduled
+  #   # production backups before restore verification.
   workflow_dispatch:
 
 permissions:

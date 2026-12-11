@@ -438,5 +438,87 @@ class ServerRequestViewTests(TestCase):
         self.assertEqual(list(Path(self.storage_dir.name).iterdir()), [])
 
 
+class ServerRequestUploadCutoffTests(TestCase):
+    """Tests for the PRIVATE_COR_UPLOADS_ENABLED upload cutoff control."""
+
+    def setUp(self):
+        self.storage_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.storage_dir.cleanup)
+        settings_override = override_settings(
+            PRIVATE_COR_STORAGE_ROOT=self.storage_dir.name,
+            PRIVATE_COR_UPLOADS_ENABLED=False,
+        )
+        settings_override.enable()
+        self.addCleanup(settings_override.disable)
+
+        self.user = User.objects.create_user(
+            email="student@example.com",
+            password="StrongPass8",
+            full_name="Test Student",
+            is_email_verified=True,
+        )
+        self.url = reverse("servers:server_request")
+
+    def post_valid_request(self):
+        return self.client.post(
+            self.url,
+            {
+                "proposed_name": "Computer Science",
+                "proposed_section": "3A",
+                "cor_file": make_upload(),
+            },
+        )
+
+    def test_uploads_disabled_rejects_server_request_submission(self):
+        self.client.force_login(self.user)
+
+        response = self.post_valid_request()
+
+        self.assertEqual(response.status_code, 503)
+        self.assertContains(
+            response,
+            "CoR uploads are temporarily disabled",
+        )
+        self.assertEqual(ServerRequest.objects.count(), 0)
+        self.assertEqual(list(Path(self.storage_dir.name).iterdir()), [])
+
+    def test_uploads_disabled_allows_get_form(self):
+        self.client.force_login(self.user)
+
+        response = self.client.get(self.url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTemplateUsed(response, "servers/server_request_form.html")
+
+    def test_uploads_disabled_allows_authorized_cor_retrieval(self):
+        # Uploads disabled, but an admin can still retrieve an existing CoR.
+        stored_key = save_cor(make_upload())
+        request_obj = ServerRequest.objects.create(
+            requester=self.user,
+            proposed_name="Computer Science",
+            cor_file=stored_key,
+        )
+        url = reverse(
+            "servers:server_request_cor",
+            args=[request_obj.pk],
+        )
+
+        admin_user = User.objects.create_user(
+            email="admin@example.com",
+            password="StrongPass8",
+            full_name="Platform Admin",
+            is_staff=True,
+        )
+        self.client.force_login(admin_user)
+
+        response = self.client.get(url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(
+            b"".join(response.streaming_content),
+            VALID_PDF,
+        )
+
+
 def _raise_storage_error(detail):
     raise OSError(detail)

@@ -120,29 +120,32 @@ Synthetic test PDFs only. Never real student CoRs.
 
 ### 3.4 CoR upload cutoff during the audit-to-cutover window
 
-CodeRabbit Finding 2 requires a way to stop new CoR submissions during the legacy audit-to-cutover window while preserving authorized CoR retrieval. The following application inspection was performed before proposing any operational control.
+CodeRabbit Finding 2 requires a way to stop new CoR submissions during the legacy audit-to-cutover window while preserving authorized CoR retrieval. The application now supports a configurable upload cutoff through the `PRIVATE_COR_UPLOADS_ENABLED` setting.
 
-**Inspected routes and configuration:**
+**Configuration setting:**
 
-- `PRIVATE_COR_STORAGE_BACKEND` supports only `filesystem` and `supabase_s3` (`config/storage_settings.py`). An unsupported value causes settings validation to fail at startup (`ImproperlyConfigured`). It is not an upload-only cutoff and must not be used as one.
-- CoR submission views: `servers:server_request` (POST) and `servers:join_request` (POST) in `apps/servers/views.py`. Both write CoR objects through `save_cor()`.
-- CoR retrieval views: `servers:join_request_cor` (GET) and `servers:server_request_cor` (GET), restricted to the active President or platform Admin respectively. Authorized verifiers must retain access to existing CoRs.
-- No upload-disable environment variable exists in the application code.
-- No edge proxy or access-control layer exists in the application that can block only POST submissions while preserving GET retrieval.
+- `PRIVATE_COR_UPLOADS_ENABLED` — Boolean, defaults to `True`. When set to `False`, new CoR submissions through both `servers:server_request` (POST) and `servers:join_request` (POST) are rejected with a 503 response. CoR retrieval views (`servers:join_request_cor` GET, `servers:server_request_cor` GET) continue to work for authorized verifiers. No model changes or migrations are required.
 
-**Operational blocker (reported, not fabricated):**
+**Operator procedure for the audit-to-cutover window:**
 
-No verified upload-only control exists in the application. The following approaches were considered and rejected:
+1. **Before the audit begins:** Set `PRIVATE_COR_UPLOADS_ENABLED=False` in the production environment (Render Dashboard env var or local `.env` for trusted-machine commands). This blocks all new CoR submissions immediately.
 
-- Unsetting `PRIVATE_COR_STORAGE_BACKEND` or assigning an unsupported value: causes settings validation failure, not a safe upload-only cutoff. Rejected.
-- Suspending the entire service: would make existing CoRs unavailable to authorized verifiers. Rejected as the default solution.
-- Inventing an upload-disable environment variable: not present in the application. A minimal application-level upload-disable feature would require separate approval and is not implemented in this task.
+2. **Verify the cutoff:** Attempt a test submission through both the server-request and join-request forms. Both must return 503 with the "CoR uploads are temporarily disabled" message. Confirm no new CoR objects are created in storage.
 
-**Required operator action:**
+3. **During the audit:** Complete the legacy-reference audit in section 3.2. Authorized verifiers (active President, platform Admin) can still retrieve existing CoRs through the retrieval views. Unauthorized retrieval remains rejected.
 
-Until an upload-only control is implemented and approved, treat new CoR submissions as a manual operational risk during the audit-to-cutover window. CoR upload functionality must remain unavailable if durable private storage cannot be verified (see section 3.3).
+4. **After the audit is complete and durable storage is verified:**
+   - If switching to `supabase_s3`: Set `PRIVATE_COR_STORAGE_BACKEND=supabase_s3` only after all existing filesystem references have been accounted for and the migration decision is explicitly approved.
+   - Set `PRIVATE_COR_UPLOADS_ENABLED=True` to re-enable new CoR submissions.
+   - Verify a test submission succeeds through both paths.
+   - Verify authorized CoR retrieval still works.
 
-After the legacy CoR filesystem-reference audit is complete and durable storage is configured and verified, new CoR uploads must use durable private storage. The application must not silently fall back to ephemeral Render filesystem storage for new submissions.
+5. **Do not** change `PRIVATE_COR_STORAGE_BACKEND` before completing the legacy CoR filesystem-reference audit. Do not synchronize a Blueprint that changes the backend prematurely.
+
+**Rejected approaches (do not use):**
+
+- Unsetting `PRIVATE_COR_STORAGE_BACKEND` or assigning an unsupported value: causes settings validation failure at startup, not a safe upload-only cutoff.
+- Suspending the entire service: would make existing CoRs unavailable to authorized verifiers.
 
 ---
 
@@ -226,14 +229,36 @@ Before rollout:
 **Migration execution is serialized.** Exactly one designated operator executes production migrations. Multiple operators must not run migration commands concurrently. Before executing, check the migration state with `showmigrations`; if another operator reports that a migration has already completed, verify the current state with `showmigrations` before taking any action.
 
 1. Disable Render Auto Deploy before publishing a migration-dependent commit to the deployment branch.
-2. Apply the production write cutoff: suspend or drain application traffic using Render's hosting controls.
-3. Confirm that production writes have stopped before proceeding. Maintain the write cutoff until migration succeeds or any necessary restore has completed.
+2. Apply the production write cutoff: set `PRIVATE_COR_UPLOADS_ENABLED=False`. This blocks new CoR submissions through both `servers:server_request` (POST) and `servers:join_request` (POST) while keeping public reads and authorized CoR retrieval available. Do not suspend the Render service if doing so would prevent deployment.
+3. Confirm that CoR uploads have been disabled (attempt a test submission through both paths; both must return 503). Maintain the write cutoff until migration succeeds or any necessary restore has completed.
 4. **Backup** Supabase (dashboard export or encrypted `pg_dump` offline). Record backup id/time (Asia/Manila).
 5. From a trusted machine with production settings (never commit `.env`):
    `python manage.py showmigrations`
    `python manage.py migrate --plan`
 6. **Rehearse** on a separate PostgreSQL database restored from that backup (**not SQLite**).
-7. **After rehearsal, restore the production database connection settings** from the recorded production identity. Verify the production hostname and database name against the recorded production identity. Verify `sslmode=verify-full` and the intended production CA certificate path. Establish an actual database connection and verify the connected database identity before proceeding.
+7. **After rehearsal, restore the production database connection settings** from the recorded production identity. Verify the production hostname and database name against the recorded production identity. Derive the Supabase project reference from the DATABASE_URL pooler username (the `postgres.<project-ref>` portion before `.pooler.supabase.com`) and compare it against the recorded Supabase project identity. Verify `sslmode=verify-full` and the intended production CA certificate path. Establish an actual database connection and verify the connected database identity before proceeding. Never print database passwords or the full connection URI.
+
+   **Supabase project reference verification (no secrets):** From a trusted machine with `DATABASE_URL` configured, run:
+
+   ```bash
+   python manage.py shell <<'PY'
+   import os
+   from urllib.parse import urlparse
+
+   database_url = os.environ.get("DATABASE_URL", "")
+   parsed = urlparse(database_url)
+   username = parsed.username or ""
+   if username.startswith("postgres."):
+       project_ref = username[len("postgres."):]
+       print(f"Supabase project reference: {project_ref}")
+   else:
+       print("Supabase project reference: not derivable from pooler username")
+   print(f"Database host: {parsed.hostname}")
+   print(f"Database name: {parsed.path.lstrip('/') if parsed.path else 'not set'}")
+   PY
+   ```
+
+   Compare the printed project reference with the recorded Supabase project identity before proceeding.
 8. Run `python manage.py showmigrations` and `python manage.py migrate --plan` only after the production connection verification in step 7 succeeds.
 9. Apply the migration from the trusted operator machine:
    `python manage.py migrate --noinput`
@@ -243,8 +268,9 @@ Before rollout:
 12. Deploy the application commit that matches the migrated schema.
 13. Verify current release **and** intended rollback release against the DB (announcement read/write) before restoring traffic.
 14. Restore traffic only after successful verification.
-15. Re-enable Auto Deploy only when the deployment and migration sequencing is safe.
-16. On failure: do not invent production fixes; restore from backup if required.
+15. Re-enable CoR uploads: set `PRIVATE_COR_UPLOADS_ENABLED=True`. Verify a test submission succeeds through both paths.
+16. Re-enable Auto Deploy only when the deployment and migration sequencing is safe.
+17. On failure: do not invent production fixes; restore from backup if required.
 
 Free Render has no Shell: all of the above runs from your machine (or controlled CI), not from a Render one-off **[Docs]**.
 

@@ -30,6 +30,7 @@ class CorStorageConfig:
     backend: str
     filesystem_root: Path | None
     allow_legacy_bare_fs_refs: bool
+    uploads_enabled: bool
     supabase_bucket: str
     supabase_endpoint: str
     supabase_region: str
@@ -172,6 +173,12 @@ def build_cor_storage_config(env, debug, *, base_dir=None):
         default=False,
     )
 
+    uploads_enabled = _parse_bool_env(
+        env,
+        "PRIVATE_COR_UPLOADS_ENABLED",
+        default=True,
+    )
+
     filesystem_root = _resolve_filesystem_root(
         env,
         debug=debug,
@@ -244,6 +251,7 @@ def build_cor_storage_config(env, debug, *, base_dir=None):
         backend=backend,
         filesystem_root=filesystem_root,
         allow_legacy_bare_fs_refs=allow_legacy_bare_fs_refs,
+        uploads_enabled=uploads_enabled,
         supabase_bucket=supabase_bucket,
         supabase_endpoint=supabase_endpoint,
         supabase_region=supabase_region,

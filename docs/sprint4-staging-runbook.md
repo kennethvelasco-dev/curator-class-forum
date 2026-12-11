@@ -178,12 +178,16 @@ successful connection and verification of all of the following:
 4. **SSL mode**: `verify-full`.
 5. **Local CA certificate path**: Configured (`POSTGRES_SSLROOTCERT`) and points
    to an existing, readable CA file.
+6. **Supabase project reference**: Derive the project reference from the
+   `DATABASE_URL` pooler username (the `postgres.<project-ref>` portion before
+   `.pooler.supabase.com`) and compare it against the recorded Supabase project
+   identity. Do not print passwords or the complete connection URL.
 
 **Abort conditions:** Abort the procedure if the connection is SQLite, points to
 production, or cannot be verified. The operator must compare the actual
-connection identity (hostname, database name, SSL mode, CA path) with the
-recorded staging project identity before proceeding. Any mismatch aborts the
-procedure.
+connection identity (hostname, database name, SSL mode, CA path, Supabase
+project reference) with the recorded staging project identity before proceeding.
+Any mismatch aborts the procedure.
 
 ## Announcement migration deployment compatibility
 
@@ -245,11 +249,14 @@ against the intended staging database.
 Run the short Django shell snippet below from the operator's local machine,
 with `DATABASE_URL`, `POSTGRES_SSLMODE=verify-full`, and `POSTGRES_SSLROOTCERT`
 configured for the staging database (see Local staging database configuration).
+The snippet uses `--settings=config.settings` so it connects through the same
+DATABASE_URL-based configuration as the ordinary migration commands, verifying
+that ENGINE, HOST, NAME, SSL mode, and CA path match the intended staging target.
 The snippet prints only non-secret values: no password, no full `DATABASE_URL`,
 no secret contents.
 
 ```bash
-python manage.py shell --settings=config.settings_test <<'PY'
+python manage.py shell --settings=config.settings <<'PY'
 import os
 from datetime import datetime, timezone
 from django.db import connection
