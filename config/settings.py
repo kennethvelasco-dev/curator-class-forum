@@ -173,6 +173,7 @@ PRIVATE_COR_STORAGE_BACKEND = cor_storage_config.backend
 PRIVATE_COR_ALLOW_LEGACY_BARE_FS_REFS = (
     cor_storage_config.allow_legacy_bare_fs_refs
 )
+PRIVATE_COR_UPLOADS_ENABLED = cor_storage_config.uploads_enabled
 SUPABASE_COR_BUCKET = cor_storage_config.supabase_bucket
 SUPABASE_S3_ENDPOINT = cor_storage_config.supabase_endpoint
 SUPABASE_S3_REGION = cor_storage_config.supabase_region

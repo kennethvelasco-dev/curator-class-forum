@@ -11,6 +11,15 @@ any `fs:` or verified legacy filesystem references remain. Switching the
 backend changes the destination for new uploads; it does not migrate or make
 existing filesystem references available from Supabase.
 
+During the audit-to-cutover window, pause new CoR submissions so a concurrent
+upload cannot create a reference that the audit missed. On releases that
+support `PRIVATE_COR_UPLOADS_ENABLED`, set it to `False` and verify both
+server-request and join-request POST paths return HTTP 503 without creating a
+request record or storage object; authorized retrieval must remain available.
+If the deployed release predates that setting, block the cutover until a
+verified independent upload cutoff exists. Do not delete or overwrite original
+objects during inventory, preservation, or migration.
+
 ## External verification (not claimed by code patches)
 
 1. Staging URL and revision recorded
@@ -63,13 +72,13 @@ blocked until credentials and host access are available.
 - `DJANGO_TRUST_PROXY_SSL_HEADER=True` explicitly trusts Render's
   `X-Forwarded-Proto` header. Only enable this when the app is reachable through
   Render's trusted proxy and direct requests cannot spoof or bypass that proxy.
-- `PRIVATE_COR_STORAGE_BACKEND=supabase_s3`
+- `PRIVATE_COR_STORAGE_BACKEND` — preserve the existing configured backend until the legacy CoR filesystem-reference audit is complete and the migration decision is approved. Only set this to `supabase_s3` after all existing filesystem references have been accounted for; switching backends does not migrate existing files.
 - `SUPABASE_COR_BUCKET`: exact name of the private Supabase Storage bucket
 - `SUPABASE_S3_ENDPOINT`: HTTPS Supabase S3-compatible endpoint
 - `SUPABASE_S3_REGION`: Supabase project region
 - `SUPABASE_S3_ACCESS_KEY_ID`, `SUPABASE_S3_SECRET_ACCESS_KEY`: S3 credentials
 - `EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend`
-- `EMAIL_HOST`, `EMAIL_PORT=587`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`
+- `EMAIL_HOST`, `EMAIL_PORT` (587 commonly used locally; on Render Free ports 25/465/587 are blocked—set a provider-supported reachable port only after verification), `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`
 - `EMAIL_USE_TLS=True`, `DEFAULT_FROM_EMAIL`
 
 Store credentials only in the hosting provider's environment configuration.
@@ -89,29 +98,139 @@ Render terminates TLS at its proxy and forwards the original scheme in
 header behavior for the deployed service before relying on proxy-derived HTTPS
 security checks.
 
-## Supabase PostgreSQL CA Secret File
+## Supabase PostgreSQL CA certificate
 
 If staging requires the Supabase CA certificate, obtain the CA certificate from
-the Supabase project connection settings and add it as a **Secret File** on the
-Render web service:
+the Supabase project connection settings and store it securely outside the
+repository:
 
-1. In the Render Dashboard, open the service's **Environment** settings and add
-   a Secret File named `supabase-postgres-ca.pem`.
-2. Paste the CA certificate PEM contents into that Secret File. Do not add the
-   certificate to the repository or an environment-variable value.
-3. Configure `POSTGRES_SSLROOTCERT` as
-   `/etc/secrets/supabase-postgres-ca.pem`. `render.yaml` supplies this path.
-   The same environment variable and mounted Secret File are required by both
-   the web service and Render's pre-deploy command.
-4. The pre-deploy command fails unless the configured path is non-empty,
-   readable, and contains a PEM certificate marker; it then runs migrations.
-   Render runs pre-deploy separately from the web process, so verify the Secret
-   File is mounted and readable in that pre-deploy environment too. The
-   migration's PostgreSQL connection then verifies the certificate and
-   hostname with `sslmode=verify-full`.
+1. In the Supabase project connection settings, download the PostgreSQL CA
+   certificate in PEM format.
+2. Store the CA certificate on the operator's machine outside the repository
+   (for example, outside the project directory). Do not commit the certificate
+   to the repository or store it as an environment-variable value.
+3. Configure `POSTGRES_SSLROOTCERT` as the absolute local path to that CA
+   certificate file when running database commands locally.
+4. Configure `POSTGRES_SSLMODE=verify-full`.
+
+On the Render service, `render.yaml` supplies `POSTGRES_SSLROOTCERT=/etc/secrets/supabase-postgres-ca.pem`,
+which references the Render Secret File mounted at runtime. The local migration
+procedure uses the operator's own local CA file path instead. Render Free does
+not support pre-deploy commands, so migrations are applied manually from a
+trusted operator machine rather than through a pre-deploy command.
 
 Keep PostgreSQL `sslmode=verify-full` enabled. Do not replace it with `require`
 or disable certificate verification to work around CA provisioning errors.
+
+## Local staging database configuration
+
+Before running `showmigrations`, `migrate --plan`, or `migrate` against staging,
+explicitly configure the operator's local environment to use the intended staging
+PostgreSQL database. A clean checkout can otherwise use SQLite, allowing
+migrations to succeed against the wrong database.
+
+### Required environment variables
+
+Configure the local environment with the staging PostgreSQL connection settings:
+
+- `DATABASE_URL`: Staging PostgreSQL URL with `sslmode=verify-full`. URL-encode
+  special characters in the username and password. Do not include real
+  credentials or example secrets in this runbook.
+- `POSTGRES_SSLMODE=verify-full`
+- `POSTGRES_SSLROOTCERT`: Absolute local path to the staging CA certificate
+  file, obtained from the Supabase project connection settings and stored
+  securely outside the repository. Do not commit the certificate to the
+  repository.
+
+### PowerShell instructions (Windows)
+
+```powershell
+# Configure staging PostgreSQL connection (replace placeholders with actual values)
+$env:DATABASE_URL = "<staging-postgresql-url-with-sslmode=verify-full>"
+$env:POSTGRES_SSLMODE = "verify-full"
+$env:POSTGRES_SSLROOTCERT = "<absolute-local-path-to-staging-ca.pem>"
+
+# Verify the connection identity before any migration command
+python manage.py dbshell
+# In the psql prompt:
+#   SELECT version();          -- verify PostgreSQL engine
+#   SELECT current_database(); -- verify staging database name
+#   SHOW ssl;                  -- verify SSL is enabled
+# \conninfo                   -- verify full connection identity
+```
+
+### POSIX shell instructions (Linux/macOS)
+
+```bash
+# Configure staging PostgreSQL connection (replace placeholders with actual values)
+export DATABASE_URL="<staging-postgresql-url-with-sslmode=verify-full>"
+export POSTGRES_SSLMODE=verify-full
+export POSTGRES_SSLROOTCERT="/absolute/local/path/to/staging-ca.pem"
+
+# Verify the connection identity before any migration command
+python manage.py dbshell
+# In the psql prompt:
+#   SELECT version();          -- verify PostgreSQL engine
+#   SELECT current_database(); -- verify staging database name
+#   SHOW ssl;                  -- verify SSL is enabled
+# \conninfo                   -- verify full connection identity
+```
+
+### Mandatory connection verification before migrations
+
+Before running `showmigrations`, `migrate --plan`, or `migrate`, require a
+successful connection and verification of all of the following:
+
+1. **Database engine**: Confirmed as PostgreSQL (not SQLite).
+2. **Expected staging hostname**: Matches the recorded staging project identity.
+3. **Expected staging database name**: Matches the recorded staging project identity.
+4. **SSL mode**: `verify-full`.
+5. **Local CA certificate path**: Configured (`POSTGRES_SSLROOTCERT`) and points
+   to an existing, readable CA file.
+6. **Supabase project reference**: Derive the project reference from the
+   `DATABASE_URL` pooler username (the `postgres.<project-ref>` portion before
+   `.pooler.supabase.com`) and compare it against the recorded Supabase project
+   identity. Do not print passwords or the complete connection URL.
+
+**Obtainable CA-verification evidence:** A successful `migrate` command does
+not print whether libpq verified the server certificate. Before migration,
+run a separate Django connection check that prints only the effective database
+name, SSL mode, CA path, and actual connected database identity:
+
+```bash
+python manage.py shell <<'PY'
+from django.conf import settings
+from django.db import connection
+
+database = settings.DATABASES["default"]
+options = database.get("OPTIONS", {})
+print(f"Effective Django database name: {database['NAME']}")
+print(f"Configured SSL mode: {options.get('sslmode', 'not set')}")
+print(f"Configured CA path: {options.get('sslrootcert', 'not set')}")
+
+connection.ensure_connection()
+with connection.cursor() as cursor:
+    cursor.execute(
+        "SELECT current_database(), ssl "
+        "FROM pg_stat_ssl "
+        "WHERE pid = pg_backend_pid();"
+    )
+    database_name, ssl_status = cursor.fetchone()
+print(f"Connected database name: {database_name}")
+print(f"Connected SSL status: {ssl_status}")
+PY
+```
+
+The effective SSL mode must be `verify-full`, the CA path must be the intended
+local file, and the connection check must succeed. That successful connection
+is the CA-verification evidence; `SHOW ssl` or `\conninfo` alone proves TLS
+encryption but does not prove certificate verification.
+
+**Abort conditions:** Abort the procedure if the connection is SQLite, points to
+production, or cannot be verified. The operator must compare the actual
+connection identity (hostname, database name, SSL mode, CA path, Supabase
+project reference) with the recorded staging project identity before proceeding.
+Any mismatch aborts the procedure.
 
 ## Announcement migration deployment compatibility
 
@@ -150,16 +269,101 @@ migration would require a separately approved rollout after all older workers
 and rollback releases are retired; it should backfill and validate data before
 tightening constraints or removing the shadow column.
 
-Render's pre-deploy command does not stop or drain old application workers.
+Manual migrations do not stop or drain old application workers.
 Before rollout, compare the deployed release with the database migration state
 and confirm the actual old worker version is compatible with the expanded
 schema. If repairing a database whose old workers are already failing because
 the previous migration removed `server_id`, use the hosting provider's
 documented procedure to stop/drain those workers before deploying the repair;
-the presence of migration notes or a successful pre-deploy command is not
-proof that workers stopped. Take a database backup, apply the migration, then
-verify that both the current release and the intended rollback release can
-read/write announcements before restoring traffic.
+migration notes or a successful migration command are not proof that workers
+stopped. Take a database backup, apply the migration, then verify that both
+the current release and the intended rollback release can read/write
+announcements before restoring traffic.
+
+## CA verification evidence (staging)
+
+A successful `migrate` command does **not** itself print proof that certificate
+verification occurred. Migration success alone must not satisfy this evidence
+requirement. Use the following separate, reproducible verification procedure
+against the intended staging database.
+
+### Verification procedure
+
+Run the short Django shell snippet below from the operator's local machine,
+with `DATABASE_URL`, `POSTGRES_SSLMODE=verify-full`, and `POSTGRES_SSLROOTCERT`
+configured for the staging database (see Local staging database configuration).
+The snippet uses `--settings=config.settings` so it connects through the same
+DATABASE_URL-based configuration as the ordinary migration commands, verifying
+that ENGINE, HOST, NAME, SSL mode, and CA path match the intended staging target.
+The snippet prints only non-secret values: no password, no full `DATABASE_URL`,
+no secret contents.
+
+```bash
+python manage.py shell --settings=config.settings <<'PY'
+import os
+from datetime import datetime, timezone
+from django.db import connection
+
+settings = connection.settings_dict
+
+print("=== CA Verification Evidence (Staging) ===")
+print(f"Verification timestamp: {datetime.now(timezone.utc).isoformat()}")
+print(f"Database engine: {settings.get('ENGINE', 'not set')}")
+print(f"Database host: {settings.get('HOST', 'not set')}")
+print(f"Database name: {settings.get('NAME', 'not set')}")
+
+options = settings.get('OPTIONS', {}) or {}
+sslmode = options.get('sslmode') or os.getenv('POSTGRES_SSLMODE', 'not set')
+print(f"Effective SSL mode: {sslmode}")
+
+sslrootcert = options.get('sslrootcert') or os.getenv('POSTGRES_SSLROOTCERT', '')
+ca_configured = bool(sslrootcert)
+print(f"CA file configured: {ca_configured}")
+if ca_configured:
+    print(f"CA file path: {sslrootcert}")
+    print(f"CA file exists: {os.path.exists(sslrootcert)}")
+
+print("Database connection: ", end="")
+try:
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT version();")
+        version = cursor.fetchone()[0]
+        print("successful")
+        print(f"PostgreSQL version: {version}")
+
+        cursor.execute("SHOW ssl;")
+        ssl_row = cursor.fetchone()
+        print(f"SSL enabled (server): {ssl_row[0] if ssl_row else 'not available'}")
+
+        cursor.execute(
+            "SELECT ssl, version, cipher FROM pg_stat_ssl WHERE pid = pg_backend_pid();"
+        )
+        ssl_info = cursor.fetchone()
+        if ssl_info:
+            print(f"TLS status: {ssl_info[0]}")
+            print(f"TLS protocol: {ssl_info[1]}")
+            print(f"TLS cipher: {ssl_info[2]}")
+        else:
+            print("TLS details: not available via pg_stat_ssl")
+except Exception as exc:  # noqa: BLE001
+    print(f"FAILED ({type(exc).__name__})")
+PY
+```
+
+### Evidence requirements
+
+The captured output must include:
+
+- Sanitized configured database hostname and database name (no credentials)
+- Effective SSL mode (`verify-full`)
+- Whether the CA file is configured and its local path
+- Successful database connection
+- PostgreSQL TLS status, protocol, and cipher where available
+- The verification timestamp
+
+A migration success message alone does **not** satisfy this requirement. The
+operator must record the evidence output above as part of the staging smoke
+test.
 
 ## Staging smoke test
 
@@ -172,12 +376,14 @@ above, verify the deployed revision rather than a local build:
    expected while `SECURE_SSL_REDIRECT=True`.
 3. Confirm the deployed worker version was verified compatible with the
    expanded announcement schema (or was stopped/drained for a legacy-schema
-   repair), and that deploy logs show the CA check and migrations completing
-   without errors.
+   repair). Record CA verification evidence per the "CA verification evidence
+   (staging)" section — migration output alone does not satisfy this requirement.
 4. Register a test account and confirm `DEFAULT_FROM_EMAIL`/SMTP delivers a
    verification email to the inbox and that the verification link succeeds.
 5. Create a server/join request while signed in, upload a masked test PDF, and
-   confirm the stored reference is under private Supabase storage.
+   confirm the stored reference is under the actual configured durable private
+   backend (private Supabase storage or approved durable filesystem storage),
+   with the backend's durability and privacy properties verified.
 6. Approve or reject the request. Confirm the PDF is deleted immediately and
    that direct object URLs and unauthenticated requests cannot expose the CoR.
 7. Confirm static CSS/JavaScript assets return `200` over HTTPS with the
@@ -194,3 +400,20 @@ above, verify the deployed revision rather than a local build:
 
 Do not mark Issue #44 complete until all owner-dependent external checks have
 been executed and recorded against a real staging host.
+
+
+## Production follow-on (Issue #50)
+
+Production hosting on the existing Render service `curator-class-forum` is
+documented in [production-deployment-runbook.md](./production-deployment-runbook.md).
+That runbook starts with an **existing-service audit**, carries forward the
+legacy CoR filesystem audit from this document and
+[cor-storage-operations.md](./cor-storage-operations.md), uses manual migrations
+on Render Free (pre-deploy commands require paid instances), and records live
+evidence in [production-smoke-test-record.md](./production-smoke-test-record.md).
+
+Render Free blocks outbound SMTP on ports 25, 465, and 587. Production email
+must use a provider-supported reachable port or an HTTPS API, and must be
+verified by actual message receipt—not by configuration alone. Render Free
+filesystems are ephemeral; do not rely on local CoR files without durable
+storage and a completed legacy-reference audit.

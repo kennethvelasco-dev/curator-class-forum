@@ -2,6 +2,7 @@
 
 import logging
 
+from django.conf import settings
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import DatabaseError
@@ -153,6 +154,14 @@ def server_request(request):
     if request.method == "GET":
         return _render_server_request(request, ServerRequestForm())
 
+    if not getattr(settings, "PRIVATE_COR_UPLOADS_ENABLED", True):
+        messages.error(
+            request,
+            "CoR uploads are temporarily disabled",
+        )
+        form = ServerRequestForm()
+        return _render_server_request(request, form, status=503)
+
     form = ServerRequestForm(request.POST, request.FILES)
     if not form.is_valid():
         return _render_server_request(request, form)
@@ -227,6 +236,14 @@ def join_request(request):
     """Accept a verified student's private CoR-backed join request."""
     if request.method == "GET":
         return _render_join_request(request, JoinRequestForm(request=request))
+
+    if not getattr(settings, "PRIVATE_COR_UPLOADS_ENABLED", True):
+        messages.error(
+            request,
+            "CoR uploads are temporarily disabled",
+        )
+        form = JoinRequestForm(request=request)
+        return _render_join_request(request, form, status=503)
 
     form = JoinRequestForm(request.POST, request.FILES, request=request)
     if not form.is_valid():
