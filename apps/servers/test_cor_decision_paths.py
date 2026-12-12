@@ -344,8 +344,12 @@ class ResubmitAndPendingSafetyTests(_TempCorStorageMixin, TransactionTestCase):
         new_key = parse_cor_ref(new_request.cor_file).key
         self.assertTrue(self.storage.exists(new_key))
         self.assertNotEqual(new_key, old_key)
+        self.assertNotEqual(new_request.pk, rejected.pk)
+
+        rejected.refresh_from_db()
         self.assertEqual(rejected.status, RequestStatus.REJECTED)
         self.assertFalse(self.storage.exists(old_key))
+        self.assertEqual(new_request.status, RequestStatus.PENDING)
 
     def test_p10_real_unrelated_views_do_not_remove_pending_cor(self):
         """P10: Queue viewing and another user's dashboard preserve pending CoR."""

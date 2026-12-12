@@ -37,6 +37,10 @@ PUBLIC_GET_ROUTES = frozenset(
         "accounts:login",
         "accounts:register",
         "accounts:registration_complete",
+        "accounts:verify_email_form",
+        "accounts:verify_email",
+        "accounts:complete_registration_form",
+        "accounts:complete_registration",
     }
 )
 
@@ -141,7 +145,6 @@ DECLARED_APPLICATION_ROUTES = (
     | ADMIN_ROUTES
     | PRESIDENT_SERVER_ROUTES
     | AUTHENTICATED_ROUTES
-    | frozenset(ROUTE_REVERSE_KWARGS)
 )
 
 

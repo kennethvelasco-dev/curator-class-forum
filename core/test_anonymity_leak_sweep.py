@@ -8,6 +8,7 @@ so a 500/redirect cannot silently turn a security assertion into a pass.
 from __future__ import annotations
 
 import logging
+import uuid
 
 from django.contrib.auth import get_user_model
 from django.test import Client, TestCase
@@ -21,8 +22,16 @@ from apps.discussions.anonymity.factories import (
 )
 from apps.notifications.models import Notification
 from apps.notifications.services import notify_reply_created
-from apps.servers.models import JoinRequest, Membership, MembershipRole
-
+from apps.servers.models import (
+    CorCleanupStatus,
+    JoinRequest,
+    JoinRequestSubject,
+    Membership,
+    MembershipRole,
+    RequestStatus,
+)
+from apps.servers.storage import get_cor_storage, parse_cor_ref, save_cor
+from apps.servers.test_cor_decision_paths import _pdf_content, _valid_pdf_bytes
 
 User = get_user_model()
 
@@ -78,13 +87,32 @@ class AnonymityLeakSweepTests(TestCase):
             user=cls.other_president, server=cls.other_server
         ).update(role=MembershipRole.PRESIDENT)
 
-        # The user model has no student_number field. Persist the canary value
-        # on the real JoinRequest model so the student-number assertion is not
-        # vacuous and the token exists in the database during the sweep.
+        # Create a valid canary JoinRequest that satisfies create_join_request invariants:
+        # - User without active membership in the relevant server
+        # - Valid subjects
+        # - Valid CoR reference
+        # The canary user is not a member of cls.server yet (only in channel via make_channel)
+        # but we need a JoinRequest for a server where they have no membership.
+        # Use cls.other_server where canary has no membership.
+        storage = get_cor_storage()
+        cor_name = save_cor(_pdf_content("canary-join"), storage=storage)
+        cor_key = parse_cor_ref(cor_name).key
+
         cls.canary_join_request = JoinRequest.objects.create(
             user=cls.canary,
-            server=cls.server,
+            server=cls.other_server,
             student_number=CANARY_STUDENT_NUMBER,
+            status=RequestStatus.PENDING,
+            cor_file=cor_name,
+            cor_cleanup_status=CorCleanupStatus.NOT_REQUIRED,
+        )
+        JoinRequestSubject.objects.create(
+            join_request=cls.canary_join_request,
+            subject_code="CS 201 - 2-1",
+        )
+        JoinRequestSubject.objects.create(
+            join_request=cls.canary_join_request,
+            subject_code="MTH 101 - A",
         )
 
         cls.anon_thread = make_thread(
@@ -131,6 +159,27 @@ class AnonymityLeakSweepTests(TestCase):
         )
         notify_reply_created(cls.notification_reply)
 
+        # Seed moderation report for canary's anonymous content
+        from apps.moderation.models import ContentReport, ModerationAuditLog, AuditAction, ReportReason
+
+        cls.canary_report = ContentReport.objects.create(
+            reporter=cls.peer,
+            server=cls.server,
+            thread=cls.anon_thread,
+            reason=ReportReason.HARASSMENT,
+        )
+
+        # Seed audit log entry for canary (president viewed canary's authorship)
+        cls.canary_audit = ModerationAuditLog.objects.create(
+            actor=cls.president,
+            action=AuditAction.AUTHORSHIP_VIEWED,
+            server=cls.server,
+            reply=cls.anon_reply,
+            report=cls.canary_report,
+            reason="President viewed authorship of anonymous reply",
+            event_key=f"canary-audit-{uuid.uuid4().hex[:16]}",
+        )
+
     def _canary_tokens(self):
         return (
             CANARY_NAME,
@@ -142,7 +191,14 @@ class AnonymityLeakSweepTests(TestCase):
     def _assert_no_canary(self, response, *, context=""):
         body = response.content.decode("utf-8", errors="replace")
         headers = "\n".join(f"{key}: {value}" for key, value in response.items())
-        combined = f"{body}\n{headers}".casefold()
+
+        # Include cookie names and values.
+        cookie_parts = []
+        for key, morsel in response.cookies.items():
+            cookie_parts.append(f"{key}: {morsel.value}")
+        cookie_str = "\n".join(cookie_parts)
+
+        combined = f"{body}\n{headers}\n{cookie_str}".casefold()
         for token in self._canary_tokens():
             self.assertNotIn(
                 token.casefold(),
@@ -240,15 +296,23 @@ class AnonymityLeakSweepTests(TestCase):
     def test_application_logs_do_not_record_canary_identity_during_sweep(self):
         handler = _LogCapture()
         root = logging.getLogger()
+        original_level = root.level
+        root.setLevel(logging.DEBUG)
         root.addHandler(handler)
         try:
-            self._get(
+            # Exercise endpoints with explicit status assertions
+            response1 = self._get(
                 self.peer,
                 reverse("discussions:thread_detail", args=[self.anon_thread.pk]),
             )
-            self._get(self.peer, reverse("notifications:inbox"))
+            self.assertEqual(response1.status_code, 200)
+
+            response2 = self._get(self.peer, reverse("notifications:inbox"))
+            self.assertEqual(response2.status_code, 200)
+
             captured = "\n".join(handler.records).casefold()
             for token in self._canary_tokens():
                 self.assertNotIn(token.casefold(), captured)
         finally:
             root.removeHandler(handler)
+            root.setLevel(original_level)

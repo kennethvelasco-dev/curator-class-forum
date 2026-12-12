@@ -9,6 +9,7 @@ under synthetic production environment variables. Real credentials and
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -64,6 +65,10 @@ class DeployCheckTests(SimpleTestCase):
                 continue
             env[key] = value
 
+        # Explicitly clear DATABASE_URL to prevent load_dotenv() from
+        # restoring a developer-specific PostgreSQL connection.
+        env["DATABASE_URL"] = ""
+
         # Synthetic production values — never real secrets.
         env.update(
             {
@@ -108,14 +113,10 @@ class DeployCheckTests(SimpleTestCase):
     def message_ids(result: subprocess.CompletedProcess) -> set[str]:
         ids: set[str] = set()
         combined = (result.stdout or "") + (result.stderr or "")
-        for line in combined.splitlines():
-            if "(security." in line:
-                try:
-                    fragment = line.split("(", 1)[1].split(")", 1)[0]
-                except IndexError:
-                    continue
-                if fragment.startswith("security."):
-                    ids.add(fragment)
+        # Django check output format: "?: (warning.ID) message"
+        pattern = re.compile(r"\(([\w.]+)\)")
+        for match in pattern.finditer(combined):
+            ids.add(match.group(1))
         return ids
 
     def test_production_settings_have_no_errors_and_only_accepted_warnings(self):
@@ -129,13 +130,15 @@ class DeployCheckTests(SimpleTestCase):
                 f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
             ),
         )
-        unexpected = self.message_ids(result) - ACCEPTED_WARNINGS
+        all_warnings = self.message_ids(result)
+        unexpected = all_warnings - ACCEPTED_WARNINGS
         self.assertEqual(
             unexpected,
             set(),
             msg=(
-                f"Unexpected security warning IDs: {sorted(unexpected)}. "
+                f"Unexpected warning IDs: {sorted(unexpected)}. "
                 f"Accepted: {sorted(ACCEPTED_WARNINGS)}.\n"
+                f"All captured warnings: {sorted(all_warnings)}.\n"
                 f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
             ),
         )
