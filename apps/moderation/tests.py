@@ -130,6 +130,44 @@ class ModerationNotificationTests(TestCase):
             submission_key=uuid4(),
         )
 
+    def _file_thread_report(self):
+        return submit_content_report(
+            reporter=self.reporter,
+            thread=self.thread,
+            reason=ReportReason.SPAM,
+            submission_key=uuid4(),
+        )
+
+    def _assert_moderation_audit(self, *, report, actor, action, target):
+        report.refresh_from_db()
+        audit = ModerationAuditLog.objects.get(report=report)
+        self.assertEqual(audit.actor, actor)
+        self.assertEqual(audit.server, self.server)
+        self.assertEqual(audit.action, action)
+        self.assertEqual(audit.reason, report.outcome_reason)
+        self.assertIsNotNone(audit.created_at)
+        if isinstance(target, Thread):
+            self.assertEqual(audit.thread, target)
+            self.assertIsNone(audit.reply)
+        else:
+            self.assertEqual(audit.reply, target)
+            self.assertIsNone(audit.thread)
+        return audit
+
+    def _assert_no_moderation_decision(self, report):
+        report.refresh_from_db()
+        self.reply.refresh_from_db()
+        self.assertEqual(report.outcome, "")
+        self.assertEqual(report.outcome_reason, "")
+        self.assertIsNone(report.decided_by)
+        self.assertIsNone(report.decided_at)
+        self.assertEqual(self.reply.moderation_status, ModerationStatus.VISIBLE)
+        self.assertEqual(self.reply.moderation_reason, "")
+        self.assertFalse(
+            ModerationAuditLog.objects.filter(report=report).exists()
+        )
+        self.assertEqual(Notification.objects.count(), 0)
+
     def test_decision_notifies_only_content_owner_and_duplicate_is_idempotent(self):
         report = self._file_reply_report()
         self.client.force_login(self.officer)
@@ -170,6 +208,12 @@ class ModerationNotificationTests(TestCase):
             ModerationAuditLog.objects.filter(report=report).count(),
             1,
         )
+        self._assert_moderation_audit(
+            report=report,
+            actor=self.officer,
+            action=AuditAction.HIDDEN,
+            target=self.reply,
+        )
 
         duplicate = decide_content_report(
             report_id=report.pk,
@@ -184,6 +228,233 @@ class ModerationNotificationTests(TestCase):
             ModerationAuditLog.objects.filter(report=report).count(),
             1,
         )
+        self._assert_moderation_audit(
+            report=report,
+            actor=self.officer,
+            action=AuditAction.HIDDEN,
+            target=self.reply,
+        )
+
+    def test_officer_can_hide_reported_thread_and_author_can_see_reason(self):
+        report = self._file_thread_report()
+        reason = "The thread contains prohibited material."
+        self.client.force_login(self.officer)
+
+        response = self.client.post(
+            reverse("moderation:decide_report", args=(report.pk,)),
+            {
+                "outcome": ModerationOutcome.HIDDEN,
+                "reason": reason,
+            },
+        )
+
+        self.assertRedirects(
+            response,
+            reverse("moderation:report_queue", args=(self.server.pk,)),
+        )
+        report.refresh_from_db()
+        self.thread.refresh_from_db()
+        self.assertEqual(report.outcome, ModerationOutcome.HIDDEN)
+        self.assertEqual(report.outcome_reason, reason)
+        self.assertEqual(self.thread.moderation_status, ModerationStatus.HIDDEN)
+        self.assertEqual(self.thread.moderation_reason, reason)
+        self._assert_moderation_audit(
+            report=report,
+            actor=self.officer,
+            action=AuditAction.HIDDEN,
+            target=self.thread,
+        )
+        notification = Notification.objects.get(
+            kind=NotificationKind.MODERATION_OUTCOME,
+        )
+        self.assertEqual(notification.user, self.author)
+        self.assertEqual(notification.thread, self.thread)
+        self.assertEqual(
+            notification.message,
+            "Your thread was hidden by a moderator. Reason: " + reason,
+        )
+        self.assertEqual(Notification.objects.count(), 1)
+
+        self.client.force_login(self.reporter)
+        unauthorized_page = self.client.get(
+            reverse("discussions:thread_detail", args=(self.thread.pk,))
+        )
+        self.assertEqual(unauthorized_page.status_code, 404)
+
+        self.client.force_login(self.author)
+        author_page = self.client.get(
+            reverse("discussions:thread_detail", args=(self.thread.pk,))
+        )
+        self.assertEqual(author_page.status_code, 200)
+        self.assertContains(author_page, self.thread.body)
+        self.assertContains(author_page, reason)
+
+    def test_president_can_remove_reported_thread_and_notify_author(self):
+        report = self._file_thread_report()
+        reason = "The thread is a repeated policy violation."
+        self.client.force_login(self.president)
+
+        response = self.client.post(
+            reverse("moderation:decide_report", args=(report.pk,)),
+            {
+                "outcome": ModerationOutcome.REMOVED,
+                "reason": reason,
+            },
+        )
+
+        self.assertRedirects(
+            response,
+            reverse("moderation:report_queue", args=(self.server.pk,)),
+        )
+        report.refresh_from_db()
+        self.thread.refresh_from_db()
+        self.assertEqual(report.outcome, ModerationOutcome.REMOVED)
+        self.assertEqual(report.outcome_reason, reason)
+        self.assertEqual(self.thread.moderation_status, ModerationStatus.REMOVED)
+        self.assertEqual(self.thread.moderation_reason, reason)
+        self._assert_moderation_audit(
+            report=report,
+            actor=self.president,
+            action=AuditAction.REMOVED,
+            target=self.thread,
+        )
+        notification = Notification.objects.get(
+            kind=NotificationKind.MODERATION_OUTCOME,
+        )
+        self.assertEqual(notification.user, self.author)
+        self.assertEqual(notification.thread, self.thread)
+        self.assertEqual(
+            notification.message,
+            "Your thread was removed by a moderator. Reason: " + reason,
+        )
+        self.assertEqual(Notification.objects.count(), 1)
+
+    def test_http_moderation_form_strips_valid_reason_whitespace(self):
+        report = self._file_reply_report()
+        reason = "  The reply is unrelated spam.  "
+        self.client.force_login(self.officer)
+
+        response = self.client.post(
+            reverse("moderation:decide_report", args=(report.pk,)),
+            {
+                "outcome": ModerationOutcome.HIDDEN,
+                "reason": reason,
+            },
+        )
+
+        self.assertRedirects(
+            response,
+            reverse("moderation:report_queue", args=(self.server.pk,)),
+        )
+        report.refresh_from_db()
+        self.reply.refresh_from_db()
+        stripped_reason = reason.strip()
+        self.assertEqual(report.outcome_reason, stripped_reason)
+        self.assertEqual(self.reply.moderation_reason, stripped_reason)
+        self._assert_moderation_audit(
+            report=report,
+            actor=self.officer,
+            action=AuditAction.HIDDEN,
+            target=self.reply,
+        )
+        notification = Notification.objects.get(
+            kind=NotificationKind.MODERATION_OUTCOME,
+        )
+        self.assertEqual(
+            notification.message,
+            "Your reply was hidden by a moderator. Reason: " + stripped_reason,
+        )
+
+    def test_service_strips_valid_reason_whitespace(self):
+        report = self._file_reply_report()
+        reason = "  The reply violates class rules.  "
+
+        decide_content_report(
+            report_id=report.pk,
+            actor=self.officer,
+            outcome=ModerationOutcome.REMOVED,
+            reason=reason,
+        )
+
+        report.refresh_from_db()
+        self.reply.refresh_from_db()
+        stripped_reason = reason.strip()
+        self.assertEqual(report.outcome_reason, stripped_reason)
+        self.assertEqual(self.reply.moderation_reason, stripped_reason)
+        self._assert_moderation_audit(
+            report=report,
+            actor=self.officer,
+            action=AuditAction.REMOVED,
+            target=self.reply,
+        )
+        notification = Notification.objects.get(
+            kind=NotificationKind.MODERATION_OUTCOME,
+        )
+        self.assertEqual(
+            notification.message,
+            "Your reply was removed by a moderator. Reason: " + stripped_reason,
+        )
+
+    def test_conflicting_repeated_decisions_preserve_original_outcome_and_audit(
+        self,
+    ):
+        report = self._file_reply_report()
+        original_reason = "The reply contains prohibited material."
+        decide_content_report(
+            report_id=report.pk,
+            actor=self.officer,
+            outcome=ModerationOutcome.HIDDEN,
+            reason=original_reason,
+        )
+        audit = self._assert_moderation_audit(
+            report=report,
+            actor=self.officer,
+            action=AuditAction.HIDDEN,
+            target=self.reply,
+        )
+        original_audit_created_at = audit.created_at
+
+        with self.assertRaises(ValidationError):
+            decide_content_report(
+                report_id=report.pk,
+                actor=self.officer,
+                outcome=ModerationOutcome.REMOVED,
+                reason=original_reason,
+            )
+        with self.assertRaises(ValidationError):
+            decide_content_report(
+                report_id=report.pk,
+                actor=self.officer,
+                outcome=ModerationOutcome.HIDDEN,
+                reason="A changed moderation reason.",
+            )
+
+        report.refresh_from_db()
+        self.reply.refresh_from_db()
+        self.assertEqual(report.outcome, ModerationOutcome.HIDDEN)
+        self.assertEqual(report.outcome_reason, original_reason)
+        self.assertEqual(self.reply.moderation_status, ModerationStatus.HIDDEN)
+        self.assertEqual(self.reply.moderation_reason, original_reason)
+        self.assertEqual(
+            ModerationAuditLog.objects.filter(report=report).count(),
+            1,
+        )
+        audit.refresh_from_db()
+        self.assertEqual(audit.created_at, original_audit_created_at)
+        self._assert_moderation_audit(
+            report=report,
+            actor=self.officer,
+            action=AuditAction.HIDDEN,
+            target=self.reply,
+        )
+        notification = Notification.objects.get(
+            kind=NotificationKind.MODERATION_OUTCOME,
+        )
+        self.assertEqual(
+            notification.message,
+            "Your reply was hidden by a moderator. Reason: " + original_reason,
+        )
+        self.assertEqual(Notification.objects.count(), 1)
 
     def test_moderation_notification_failure_rolls_back_decision_and_audit(self):
         report = self._file_reply_report()
@@ -219,6 +490,107 @@ class ModerationNotificationTests(TestCase):
         report.refresh_from_db()
         self.assertEqual(report.outcome, "")
         self.assertEqual(Notification.objects.count(), 0)
+
+    def test_direct_post_rejects_unauthorized_moderators(self):
+        unverified = self._user(
+            "unverified-moderator@example.com",
+            "Unverified Moderator",
+        )
+        unverified.is_email_verified = False
+        unverified.save(update_fields=("is_email_verified",))
+        self._membership(unverified, MembershipRole.STUDENT)
+
+        inactive = self._user(
+            "inactive-moderator@example.com",
+            "Inactive Moderator",
+        )
+        inactive.is_active = False
+        inactive.save(update_fields=("is_active",))
+        self._membership(inactive, MembershipRole.STUDENT)
+
+        inactive_membership = self._user(
+            "inactive-membership@example.com",
+            "Inactive Membership",
+        )
+        membership = self._membership(
+            inactive_membership,
+            MembershipRole.STUDENT,
+        )
+        membership.status = MembershipStatus.REMOVED
+        membership.save(update_fields=("status",))
+
+        other_officer = self._user(
+            "other-server-officer@example.com",
+            "Other Server Officer",
+        )
+        other_server = Server.objects.create(
+            name="Other Moderation Server",
+            slug="other-moderation-server",
+            created_by=other_officer,
+        )
+        Membership.objects.create(
+            user=other_officer,
+            server=other_server,
+            role=MembershipRole.OFFICER,
+            status=MembershipStatus.ACTIVE,
+        )
+
+        actors = (
+            ("ordinary student", self.reporter, 403),
+            ("unverified user", unverified, 403),
+            ("inactive user", inactive, 302),
+            ("inactive membership", inactive_membership, 403),
+            ("other-server officer", other_officer, 403),
+        )
+        for label, actor, expected_status in actors:
+            with self.subTest(actor=label):
+                report = self._file_reply_report()
+                self.client.force_login(actor)
+                response = self.client.post(
+                    reverse("moderation:decide_report", args=(report.pk,)),
+                    {
+                        "outcome": ModerationOutcome.HIDDEN,
+                        "reason": "Unauthorized moderation attempt.",
+                    },
+                )
+
+                self.assertEqual(response.status_code, expected_status)
+                self._assert_no_moderation_decision(report)
+
+    def test_http_moderation_form_rejects_invalid_reasons(self):
+        self.client.force_login(self.officer)
+        invalid_reasons = ("", "   ", "x" * 2001)
+
+        for reason in invalid_reasons:
+            with self.subTest(reason_length=len(reason)):
+                report = self._file_reply_report()
+                response = self.client.post(
+                    reverse("moderation:decide_report", args=(report.pk,)),
+                    {
+                        "outcome": ModerationOutcome.HIDDEN,
+                        "reason": reason,
+                    },
+                )
+
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("reason", response.context["form"].errors)
+                self._assert_no_moderation_decision(report)
+
+    def test_service_rejects_invalid_moderation_reasons(self):
+        invalid_reasons = ("", "   ", "x" * 2001)
+
+        for reason in invalid_reasons:
+            with self.subTest(reason_length=len(reason)):
+                report = self._file_reply_report()
+                with self.assertRaises(ValidationError):
+                    decide_content_report(
+                        report_id=report.pk,
+                        actor=self.officer,
+                        outcome=ModerationOutcome.HIDDEN,
+                        reason=reason,
+                    )
+
+                self._assert_no_moderation_decision(report)
 
     def test_authorship_view_notifies_author_and_duplicate_key_is_idempotent(self):
         report = self._file_reply_report()
@@ -620,17 +992,31 @@ class ModerationNotificationTests(TestCase):
             outcome=ModerationOutcome.REMOVED,
             reason="The reply contains prohibited material.",
         )
-        self.client.force_login(self.reporter)
-        self.assertEqual(
-            self.client.get(
-                reverse("discussions:thread_detail", args=(self.thread.pk,))
-            ).status_code,
-            200,
+        self._assert_moderation_audit(
+            report=report,
+            actor=self.officer,
+            action=AuditAction.REMOVED,
+            target=self.reply,
         )
+        notification = Notification.objects.get(
+            kind=NotificationKind.MODERATION_OUTCOME,
+        )
+        self.assertEqual(notification.user, self.author)
+        self.assertEqual(notification.reply, self.reply)
+        self.assertEqual(
+            notification.message,
+            "Your reply was removed by a moderator. Reason: "
+            "The reply contains prohibited material.",
+        )
+        self.assertEqual(Notification.objects.count(), 1)
+        self.client.force_login(self.reporter)
+        other_member_page = self.client.get(
+            reverse("discussions:thread_detail", args=(self.thread.pk,))
+        )
+        self.assertEqual(other_member_page.status_code, 200)
+        self.assertNotContains(other_member_page, self.reply.body)
         self.assertNotContains(
-            self.client.get(
-                reverse("discussions:thread_detail", args=(self.thread.pk,))
-            ),
+            other_member_page,
             "The reply contains prohibited material.",
         )
 
@@ -638,6 +1024,7 @@ class ModerationNotificationTests(TestCase):
         owner_page = self.client.get(
             reverse("discussions:thread_detail", args=(self.thread.pk,))
         )
+        self.assertContains(owner_page, self.reply.body)
         self.assertContains(owner_page, "The reply contains prohibited material.")
 
     def test_content_report_rejects_wrong_server_access(self):
