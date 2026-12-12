@@ -402,10 +402,13 @@ def decide_join_request_view(request, request_id):
     return redirect("servers:join_request_queue")
 
 
-@verified_required
 @require_http_methods(["GET"])
 def join_request_cor(request, request_id):
-    """Serve a pending join request's CoR to its active President."""
+    """Serve a pending join request's CoR to its verified active President."""
+    if not request.user.is_authenticated:
+        return HttpResponse(status=403)
+    if not request.user.is_email_verified:
+        return HttpResponse(status=403)
     request_obj = get_object_or_404(
         JoinRequest,
         pk=request_id,
@@ -518,10 +521,15 @@ def decide_server_request_view(request, request_id):
     return redirect("servers:admin_server_request_queue")
 
 
-@admin_required
 @require_http_methods(["GET"])
 def server_request_cor(request, request_id):
-    """Serve a pending request's CoR only to active platform staff."""
+    """Serve a pending request's CoR only to verified platform staff."""
+    if not request.user.is_authenticated:
+        return HttpResponse(status=403)
+    if not request.user.is_email_verified:
+        return HttpResponse(status=403)
+    if not (request.user.is_active and request.user.is_staff):
+        return HttpResponse(status=403)
     request_obj = get_object_or_404(
         ServerRequest,
         pk=request_id,
