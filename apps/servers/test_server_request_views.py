@@ -2,7 +2,6 @@ import io
 import tempfile
 from pathlib import Path
 from unittest.mock import patch
-from urllib.parse import urlsplit
 import uuid
 
 from django.contrib.auth import get_user_model
@@ -144,6 +143,7 @@ class ServerRequestViewTests(TestCase):
             password="StrongPass8",
             full_name="Platform Admin",
             is_staff=True,
+            is_email_verified=True,
         )
         self.client.force_login(admin_user)
 
@@ -178,6 +178,7 @@ class ServerRequestViewTests(TestCase):
             password="StrongPass8",
             full_name="Platform Admin",
             is_staff=True,
+            is_email_verified=True,
         )
         self.client.force_login(admin_user)
 
@@ -216,6 +217,7 @@ class ServerRequestViewTests(TestCase):
             password="StrongPass8",
             full_name="Platform Admin",
             is_staff=True,
+            is_email_verified=True,
         )
         self.client.force_login(admin_user)
 
@@ -243,11 +245,7 @@ class ServerRequestViewTests(TestCase):
             )
         )
 
-        self.assertEqual(response.status_code, 302)
-        self.assertEqual(
-            urlsplit(response.url).path,
-            reverse("accounts:login"),
-        )
+        self.assertEqual(response.status_code, 403)
 
     def test_missing_private_cor_returns_not_found_to_admin(self):
         request_obj = ServerRequest.objects.create(
@@ -260,6 +258,7 @@ class ServerRequestViewTests(TestCase):
             password="StrongPass8",
             full_name="Platform Admin",
             is_staff=True,
+            is_email_verified=True,
         )
         self.client.force_login(admin_user)
 
@@ -513,6 +512,7 @@ class ServerRequestUploadCutoffTests(TestCase):
             password="StrongPass8",
             full_name="Platform Admin",
             is_staff=True,
+            is_email_verified=True,
         )
         self.client.force_login(admin_user)
 
