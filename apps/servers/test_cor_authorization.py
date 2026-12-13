@@ -93,7 +93,8 @@ class ServerRequestCorAuthorizationTests(_CorAuthorizationMixin, TestCase):
             full_name="Requester",
             is_email_verified=True,
         )
-        cor_ref = self._store_cor()
+        self.cor_content = b"%PDF-1.4 test CoR content"
+        cor_ref = self._store_cor(content=self.cor_content)
         self.request_obj = ServerRequest.objects.create(
             requester=self.requester,
             proposed_name="Computer Science",
@@ -119,12 +120,14 @@ class ServerRequestCorAuthorizationTests(_CorAuthorizationMixin, TestCase):
     def test_anonymous_user_receives_403(self):
         response = self.client.get(self.url)
         self.assertEqual(response.status_code, 403)
+        self.assertNotIn(self.cor_content, response.content)
         self._assert_no_storage_reference(response)
 
     def test_unverified_ordinary_user_receives_403(self):
         self.client.force_login(self.unverified_ordinary_user)
         response = self.client.get(self.url)
         self.assertEqual(response.status_code, 403)
+        self.assertNotIn(self.cor_content, response.content)
         self._assert_no_storage_reference(response)
         self.request_obj.refresh_from_db()
         self.assertEqual(self.request_obj.status, RequestStatus.PENDING)
@@ -134,6 +137,7 @@ class ServerRequestCorAuthorizationTests(_CorAuthorizationMixin, TestCase):
         self.client.force_login(self.unverified_admin)
         response = self.client.get(self.url)
         self.assertEqual(response.status_code, 403)
+        self.assertNotIn(self.cor_content, response.content)
         self._assert_no_storage_reference(response)
         self.request_obj.refresh_from_db()
         self.assertEqual(self.request_obj.status, RequestStatus.PENDING)
@@ -142,6 +146,7 @@ class ServerRequestCorAuthorizationTests(_CorAuthorizationMixin, TestCase):
         self.client.force_login(self.ordinary_user)
         response = self.client.get(self.url)
         self.assertEqual(response.status_code, 403)
+        self.assertNotIn(self.cor_content, response.content)
         self._assert_no_storage_reference(response)
         self.request_obj.refresh_from_db()
         self.assertEqual(self.request_obj.status, RequestStatus.PENDING)
@@ -178,6 +183,7 @@ class ServerRequestCorAuthorizationTests(_CorAuthorizationMixin, TestCase):
         self.client.force_login(self.admin)
         response = self.client.get(self.url)
         self.assertEqual(response.status_code, 404)
+        self.assertNotIn(self.cor_content, response.content)
         self.request_obj.refresh_from_db()
         self.assertEqual(self.request_obj.status, RequestStatus.APPROVED)
 
@@ -241,7 +247,8 @@ class JoinRequestCorAuthorizationTests(_CorAuthorizationMixin, TestCase):
             is_email_verified=False,
             is_staff=True,
         )
-        cor_ref = self._store_cor()
+        self.cor_content = b"%PDF-1.4 test CoR content"
+        cor_ref = self._store_cor(content=self.cor_content)
         self.request_obj = JoinRequest.objects.create(
             user=self.student,
             server=self.server,
@@ -268,12 +275,14 @@ class JoinRequestCorAuthorizationTests(_CorAuthorizationMixin, TestCase):
     def test_anonymous_user_receives_403(self):
         response = self.client.get(self.url)
         self.assertEqual(response.status_code, 403)
+        self.assertNotIn(self.cor_content, response.content)
         self._assert_no_storage_reference(response)
 
     def test_unverified_student_receives_403(self):
         self.client.force_login(self.unverified_student)
         response = self.client.get(self.url)
         self.assertEqual(response.status_code, 403)
+        self.assertNotIn(self.cor_content, response.content)
         self._assert_no_storage_reference(response)
         self.request_obj.refresh_from_db()
         self.assertEqual(self.request_obj.status, RequestStatus.PENDING)
@@ -283,6 +292,7 @@ class JoinRequestCorAuthorizationTests(_CorAuthorizationMixin, TestCase):
         self.client.force_login(self.unverified_admin)
         response = self.client.get(self.url)
         self.assertEqual(response.status_code, 403)
+        self.assertNotIn(self.cor_content, response.content)
         self._assert_no_storage_reference(response)
         self.request_obj.refresh_from_db()
         self.assertEqual(self.request_obj.status, RequestStatus.PENDING)
@@ -291,6 +301,7 @@ class JoinRequestCorAuthorizationTests(_CorAuthorizationMixin, TestCase):
         self.client.force_login(self.student)
         response = self.client.get(self.url)
         self.assertEqual(response.status_code, 404)
+        self.assertNotIn(self.cor_content, response.content)
         self._assert_no_storage_reference(response)
         self.request_obj.refresh_from_db()
         self.assertEqual(self.request_obj.status, RequestStatus.PENDING)
@@ -299,6 +310,7 @@ class JoinRequestCorAuthorizationTests(_CorAuthorizationMixin, TestCase):
         self.client.force_login(self.other_president)
         response = self.client.get(self.url)
         self.assertEqual(response.status_code, 404)
+        self.assertNotIn(self.cor_content, response.content)
         self._assert_no_storage_reference(response)
         self.request_obj.refresh_from_db()
         self.assertEqual(self.request_obj.status, RequestStatus.PENDING)
@@ -335,5 +347,6 @@ class JoinRequestCorAuthorizationTests(_CorAuthorizationMixin, TestCase):
         self.client.force_login(self.president)
         response = self.client.get(self.url)
         self.assertEqual(response.status_code, 404)
+        self.assertNotIn(self.cor_content, response.content)
         self.request_obj.refresh_from_db()
         self.assertEqual(self.request_obj.status, RequestStatus.APPROVED)

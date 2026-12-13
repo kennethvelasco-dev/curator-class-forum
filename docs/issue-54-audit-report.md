@@ -34,11 +34,13 @@ This audit verifies Issue #54 acceptance criteria against the production environ
 | `servers_serverrequest` | 0 | 0 | 0 | 0 | 0 |
 | `servers_joinrequest` | 0 | 0 | 0 | 0 | 0 |
 
+**Scope note:** These findings establish only a point-in-time inventory of the queried database and bucket at the time of the audit. They do not demonstrate that the approval/rejection deletion lifecycle works, since no requests or decisions existed to exercise it.
+
 **Status × cleanup groups:** No rows exist, so no status/cleanup combinations were found.
 
-**Decided requests holding CoR references:** 0 (none).
-**Legacy bare references:** 0 (none).
-**Cleanup pending/processing:** 0 (none).
+**Decided requests holding CoR references:** 0 (none — no requests exist).
+**Legacy bare references:** 0 (none — no requests exist).
+**Cleanup pending/processing:** 0 (none — no requests exist).
 
 **Connected database:** `postgres` (Supabase default database name).
 
@@ -53,6 +55,8 @@ This audit verifies Issue #54 acceptance criteria against the production environ
 | `curator-cor` | 0 |
 
 No objects exist in the bucket.
+
+**Filesystem inventory:** The audit did not inventory legacy filesystem storage under `PRIVATE_COR_STORAGE_ROOT`. Per `config/storage_settings.py`, when `PRIVATE_COR_STORAGE_BACKEND=filesystem`, the filesystem root is resolved from `PRIVATE_COR_STORAGE_ROOT` (or, in debug mode, from `BASE_DIR.parent / "private_cor_storage"`). The production Render filesystem may or may not be persistent, and no production filesystem inventory was performed. Zero filesystem orphans are NOT claimed.
 
 ## 4. Database-to-Storage Reconciliation
 
@@ -70,14 +74,12 @@ No objects exist in the bucket.
 |---|---|---|
 | Valid pending-request objects | 0 | N/A — no pending requests exist |
 | Objects after decision (still in storage) | 0 | N/A — no decided requests exist |
-| Orphaned storage objects (no DB ref) | 0 | **None found** |
-| Missing referenced objects (DB ref, no storage object) | 0 | **None found** |
-| Failed or pending cleanup operations | 0 | **None found** |
-| Legacy bare references | 0 | **None found** |
+| Orphaned Supabase bucket objects (no DB ref) | 0 | None observed in bucket |
+| Missing referenced Supabase objects (DB ref, no storage object) | 0 | None observed |
+| Failed or pending cleanup operations | 0 | None observed |
+| Legacy bare references | 0 | None observed |
 
-Both acceptance-criterion-relevant counts are zero:
-- Orphaned storage objects: **0** (criterion 1 satisfied)
-- Objects after decision (undeleted CoR): **0** (criterion 1 satisfied)
+**Scope limitation:** Zero counts above apply only to the queried Supabase database and Supabase bucket. No filesystem inventory was performed, so zero filesystem orphans are not claimed. The absence of rows and objects means the deletion lifecycle (approve/reject → delete CoR per FR-009) was not exercised and cannot be verified from this inventory.
 
 ## 6. Access-Control Verification
 
@@ -134,7 +136,7 @@ Verified via local automated test suite (`apps/servers/test_cor_authorization.py
 
 1. **Unverified direct object access (acceptance criterion 2 partially unverified):** Cannot test unauthenticated `HEAD`/`GET` against an existing object because the bucket is empty. This check must be repeated when a CoR object exists in production.
 
-2. **Database identity vs production Django:** The audit connected to database `postgres` via `DATABASE_URL`. Production Django may connect to a differently named database. Database identity must be confirmed against the production Django configuration (`config/settings.py` DATABASE_URL parsing).
+2. **Database identity vs production Django:** The audit connected to database `postgres` via `DATABASE_URL`. Per `config/settings.py:261-341`, Django prioritizes `DATABASE_URL` when set and falls back to individual `POSTGRES_*` variables otherwise. The audited connection used `DATABASE_URL`, which matches Django's configured production path. However, independent confirmation that the audited `DATABASE_URL` resolves to the same database used by the deployed Django application could not be independently established from repository inspection alone. Database identity remains a limitation.
 
 3. **Deletion lifecycle not demonstrated:** With zero requests and zero objects, the approve/reject → delete CoR lifecycle (FR-009) has not been exercised in production. This is an inherent consequence of an empty production database, not a defect.
 
@@ -144,18 +146,18 @@ Verified via local automated test suite (`apps/servers/test_cor_authorization.py
 
 | # | Criterion | Status | Basis |
 |---|---|---|---|
-| 1 | Zero orphaned or undeleted CoR files on production server | **PASS** | DB: 0 references; Bucket: 0 objects; Reconciliation: 0 orphans, 0 undeleted, 0 pending cleanup |
-| 2 | Direct file URL access returns HTTP 403/404 | **PARTIAL / UNTESTED** | Unauthenticated bucket listing: 403 ✓. Unauthenticated direct object access: UNTESTED (no objects exist to probe). Cannot claim full PASS until an object exists and direct access is probed. |
+| 1 | Zero orphaned or undeleted CoR files on production server | **PARTIAL / UNVERIFIED** | Point-in-time inventory: DB has 0 references; Supabase bucket has 0 objects. Reconciliation found 0 orphans, 0 missing references, 0 pending cleanup. However, no filesystem inventory was performed (zero filesystem orphans not claimed), the deletion lifecycle was not exercised (no requests/decisions exist), and database identity with deployed Django could not be independently established. Zero observed counts do not prove zero production orphans. |
+| 2 | Direct file URL access returns HTTP 403/404 | **PARTIAL / UNTESTED** | Unauthenticated bucket listing: HTTP 403 `InvalidAccessKeyId` ✓. Unauthenticated direct object access: UNTESTED (no objects exist to probe). Cannot claim full PASS until an object exists and direct access is probed. |
 
 ## 10. Final Recommendation
 
 **Issue #54 is PARTIALLY VERIFIED, not fully signed off.**
 
-**Verified:** Production database contains zero CoR references; Supabase bucket contains zero objects; bucket is private (403 on unauthenticated listing); size (6 MB) and MIME (`application/pdf`) restrictions are enforced; no orphaned or undeleted files exist.
+**Verified:** Production Supabase database queried via `DATABASE_URL` contains zero CoR references in `servers_serverrequest` and `servers_joinrequest`; Supabase bucket `curator-cor` contains zero objects; bucket is private (403 on unauthenticated listing); size (6 MB) and MIME (`application/pdf`) restrictions are enforced at the bucket level; reconciliation found 0 orphaned bucket objects, 0 missing referenced objects, and 0 pending cleanup operations.
 
-**Not verified:** Unauthenticated direct object access against an existing object (no objects to test). Deletion lifecycle not demonstrated (no records). These are inherent to an empty production environment, not defects.
+**Not verified:** Criterion 1 is PARTIAL because no filesystem inventory was performed (zero filesystem orphans not claimed), the deletion lifecycle (approve/reject → delete CoR per FR-009) was not exercised because no requests or decisions exist, and database identity with deployed Django could not be independently established. Criterion 2 is PARTIAL because unauthenticated direct object access against an existing object could not be tested (bucket is empty). These are inherent to an empty production environment, not defects.
 
-**Recommended next step:** When production CoR objects exist (after go-live), repeat the unauthenticated direct object probe against an existing object key to complete acceptance criterion 2. Until then, criterion 2 remains UNTESTED, not PASS.
+**Recommended next step:** When production CoR objects exist (after go-live), repeat the unauthenticated direct object probe against an existing object key to complete acceptance criterion 2, and perform a filesystem inventory under `PRIVATE_COR_STORAGE_ROOT` if filesystem storage is configured in production. Until then, criterion 1 remains PARTIAL/UNVERIFIED and criterion 2 remains PARTIAL/UNTESTED.
 
 ---
 
