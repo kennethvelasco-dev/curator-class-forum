@@ -13,6 +13,9 @@
     <article class="thread-card" id="report-{{ report.id }}">
         <h2>{{ report.reason }}</h2>
         <p>{{ report.target_label }}: {{ report.target_title }}</p>
+        {% if report.description %}
+        <p>{{ report.description|linebreaks }}</p>
+        {% endif %}
         <p>Reported {{ report.created_at|date:"M d, Y - h:i A" }}</p>
         {% if not report.is_pending %}
         <p>Outcome: {{ report.outcome }}</p>

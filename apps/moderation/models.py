@@ -53,6 +53,7 @@ class ContentReport(models.Model):
         blank=True,
     )
     reason = models.CharField(max_length=16, choices=ReportReason.choices)
+    description = models.TextField(blank=True, default="", max_length=4000)
     submission_key = models.UUIDField(default=uuid.uuid4)
     outcome = models.CharField(
         max_length=16,
@@ -84,6 +85,16 @@ class ContentReport(models.Model):
             models.UniqueConstraint(
                 fields=("reporter", "submission_key"),
                 name="moderation_report_submission_unique",
+            ),
+            models.UniqueConstraint(
+                fields=("reporter", "thread"),
+                condition=models.Q(thread__isnull=False),
+                name="moderation_report_reporter_thread_unique",
+            ),
+            models.UniqueConstraint(
+                fields=("reporter", "reply"),
+                condition=models.Q(reply__isnull=False),
+                name="moderation_report_reporter_reply_unique",
             ),
             models.CheckConstraint(
                 condition=(

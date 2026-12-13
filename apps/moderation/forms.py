@@ -17,6 +17,17 @@ class ContentReportForm(forms.Form):
         widget=forms.HiddenInput,
     )
     reason = forms.ChoiceField(choices=ReportReason.choices)
+    description = forms.CharField(
+        required=False,
+        max_length=4000,
+        strip=True,
+        widget=forms.Textarea(
+            attrs={
+                "rows": 5,
+                "maxlength": 4000,
+            }
+        ),
+    )
 
 
 class AbuseOfAuthorityReportForm(forms.ModelForm):

@@ -75,6 +75,7 @@ def _content_report(request, *, thread_id=None, reply_id=None):
                     reporter=request.user,
                     reason=form.cleaned_data["reason"],
                     submission_key=form.cleaned_data["submission_key"],
+                    description=form.cleaned_data["description"],
                     thread=post if isinstance(post, Thread) else None,
                     reply=post if isinstance(post, Reply) else None,
                 )
@@ -146,6 +147,7 @@ def report_queue(request, server_id):
             {
                 "id": report.pk,
                 "reason": report.get_reason_display(),
+                "description": report.description,
                 "target_label": (
                     "Thread" if report.thread_id is not None else "Reply on"
                 ),

@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from queue import Queue
+from threading import Barrier
 from time import monotonic, sleep
 from unittest import skipUnless
 from unittest import mock
@@ -9,13 +10,20 @@ from uuid import uuid4
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import OperationalError, connection, connections, transaction
+from django.db import (
+    IntegrityError,
+    OperationalError,
+    connection,
+    connections,
+    transaction,
+)
 from django.test import TestCase, TransactionTestCase
 from django.urls import reverse
 from django.utils import timezone
 
 from apps.channels.models import Channel, ChannelType
 from apps.discussions.models import ModerationStatus, Reply, Thread
+from apps.moderation.forms import ContentReportForm
 from apps.moderation.models import (
     AbuseOfAuthorityReport,
     AuditAction,
@@ -122,12 +130,381 @@ class ModerationNotificationTests(TestCase):
             )
         return membership
 
-    def _file_reply_report(self):
+    def _file_reply_report(
+        self,
+        *,
+        reason=ReportReason.SPAM,
+        description="",
+        submission_key=None,
+    ):
         return submit_content_report(
+            reporter=self.reporter,
+            reply=self.reply,
+            reason=reason,
+            description=description,
+            submission_key=submission_key or uuid4(),
+        )
+
+    def test_report_categories_and_invalid_category_rejection(self):
+        choices = [
+            value
+            for value, _ in ContentReportForm.base_fields["reason"].choices
+        ]
+        self.assertEqual(choices, list(ReportReason.values))
+
+        for reason in ReportReason.values:
+            with self.subTest(reason=reason):
+                form = ContentReportForm(
+                    {
+                        "submission_key": str(uuid4()),
+                        "reason": reason,
+                        "description": "",
+                    }
+                )
+                self.assertTrue(form.is_valid())
+                report = submit_content_report(
+                    reporter=self.reporter,
+                    reply=self.reply,
+                    reason=reason,
+                    description="",
+                    submission_key=uuid4(),
+                )
+                self.assertEqual(report.reason, reason)
+                report.delete()
+
+        invalid_form = ContentReportForm(
+            {
+                "submission_key": str(uuid4()),
+                "reason": "not-a-category",
+                "description": "",
+            }
+        )
+        self.assertFalse(invalid_form.is_valid())
+        self.assertIn("reason", invalid_form.errors)
+        with self.assertRaises(ValidationError):
+            submit_content_report(
+                reporter=self.reporter,
+                reply=self.reply,
+                reason="not-a-category",
+                submission_key=uuid4(),
+            )
+
+        self.client.force_login(self.reporter)
+        invalid_http_response = self.client.post(
+            reverse("moderation:report_reply", args=(self.reply.pk,)),
+            {
+                "submission_key": str(uuid4()),
+                "reason": "not-a-category",
+                "description": "",
+            },
+        )
+        self.assertEqual(invalid_http_response.status_code, 200)
+        self.assertIn(
+            "reason",
+            invalid_http_response.context["form"].errors,
+        )
+        self.assertFalse(ContentReport.objects.exists())
+
+    def test_thread_and_reply_http_reports_save_description_and_reach_queue(self):
+        thread_description = "The thread contains a cheating answer."
+        reply_description = "The reply contains bullying."
+        self.client.force_login(self.reporter)
+
+        thread_response = self.client.post(
+            reverse("moderation:report_thread", args=(self.thread.pk,)),
+            {
+                "submission_key": str(uuid4()),
+                "reason": ReportReason.CHEATING,
+                "description": thread_description,
+            },
+        )
+        self.assertRedirects(
+            thread_response,
+            reverse("discussions:thread_detail", args=(self.thread.pk,)),
+        )
+        thread_report = ContentReport.objects.get(thread=self.thread)
+        self.assertEqual(thread_report.reason, ReportReason.CHEATING)
+        self.assertEqual(thread_report.description, thread_description)
+
+        reply_response = self.client.post(
+            reverse("moderation:report_reply", args=(self.reply.pk,)),
+            {
+                "submission_key": str(uuid4()),
+                "reason": ReportReason.BULLYING,
+                "description": reply_description,
+            },
+        )
+        self.assertRedirects(
+            reply_response,
+            reverse("discussions:thread_detail", args=(self.thread.pk,)),
+        )
+        reply_report = ContentReport.objects.get(reply=self.reply)
+        self.assertEqual(reply_report.reason, ReportReason.BULLYING)
+        self.assertEqual(reply_report.description, reply_description)
+
+        self.client.force_login(self.officer)
+        queue_response = self.client.get(
+            reverse("moderation:report_queue", args=(self.server.pk,))
+        )
+        self.assertEqual(queue_response.status_code, 200)
+        self.assertContains(queue_response, thread_description)
+        self.assertContains(queue_response, reply_description)
+
+    def test_optional_description_validation(self):
+        exact_limit = "x" * 4000
+        exact_limit_form = ContentReportForm(
+            {
+                "submission_key": str(uuid4()),
+                "reason": ReportReason.SPAM,
+                "description": exact_limit,
+            }
+        )
+        self.assertTrue(exact_limit_form.is_valid())
+        exact_limit_report = submit_content_report(
+            reporter=self.reporter,
+            reply=self.reply,
+            reason=ReportReason.SPAM,
+            description=exact_limit,
+            submission_key=uuid4(),
+        )
+        self.assertEqual(exact_limit_report.description, exact_limit)
+
+        form = ContentReportForm(
+            {
+                "submission_key": str(uuid4()),
+                "reason": ReportReason.SPAM,
+                "description": "x" * 4001,
+            }
+        )
+        self.assertFalse(form.is_valid())
+        self.assertIn("description", form.errors)
+
+        with self.assertRaises(ValidationError):
+            submit_content_report(
+                reporter=self.reporter,
+                reply=self.reply,
+                reason=ReportReason.SPAM,
+                description="x" * 4001,
+                submission_key=uuid4(),
+            )
+        self.assertEqual(ContentReport.objects.count(), 1)
+
+    def test_same_reporter_cannot_report_same_thread_with_different_keys(self):
+        first = submit_content_report(
+            reporter=self.reporter,
+            thread=self.thread,
+            reason=ReportReason.CHEATING,
+            submission_key=uuid4(),
+        )
+
+        with self.assertRaises(ValidationError):
+            submit_content_report(
+                reporter=self.reporter,
+                thread=self.thread,
+                reason=ReportReason.SPAM,
+                submission_key=uuid4(),
+            )
+
+        self.assertEqual(
+            ContentReport.objects.filter(
+                reporter=self.reporter,
+                thread=self.thread,
+            ).count(),
+            1,
+        )
+        self.assertEqual(first.thread_id, self.thread.pk)
+
+    def test_same_reporter_cannot_report_same_reply_with_different_keys(self):
+        first = self._file_reply_report()
+
+        with self.assertRaises(ValidationError):
+            submit_content_report(
+                reporter=self.reporter,
+                reply=self.reply,
+                reason=ReportReason.BULLYING,
+                submission_key=uuid4(),
+            )
+
+        self.assertEqual(
+            ContentReport.objects.filter(
+                reporter=self.reporter,
+                reply=self.reply,
+            ).count(),
+            1,
+        )
+        self.assertEqual(first.reply_id, self.reply.pk)
+
+    def test_different_reporters_can_report_same_target(self):
+        first = self._file_reply_report()
+        second = submit_content_report(
+            reporter=self.officer,
+            reply=self.reply,
+            reason=ReportReason.HARASSMENT,
+            submission_key=uuid4(),
+        )
+
+        self.assertEqual(first.reporter, self.reporter)
+        self.assertEqual(second.reporter, self.officer)
+        self.assertEqual(
+            ContentReport.objects.filter(reply=self.reply).count(),
+            2,
+        )
+
+    def test_thread_and_reply_reports_are_separate_targets(self):
+        thread_report = submit_content_report(
+            reporter=self.reporter,
+            thread=self.thread,
+            reason=ReportReason.CHEATING,
+            submission_key=uuid4(),
+        )
+        reply_report = submit_content_report(
+            reporter=self.reporter,
+            reply=self.reply,
+            reason=ReportReason.HARASSMENT,
+            submission_key=uuid4(),
+        )
+
+        self.assertEqual(thread_report.thread_id, self.thread.pk)
+        self.assertIsNone(thread_report.reply_id)
+        self.assertEqual(reply_report.reply_id, self.reply.pk)
+        self.assertIsNone(reply_report.thread_id)
+        self.assertEqual(
+            ContentReport.objects.filter(reporter=self.reporter).count(),
+            2,
+        )
+
+    def test_database_constraints_reject_duplicate_thread_and_reply_reports(self):
+        submit_content_report(
+            reporter=self.reporter,
+            thread=self.thread,
+            reason=ReportReason.CHEATING,
+            submission_key=uuid4(),
+        )
+        submit_content_report(
             reporter=self.reporter,
             reply=self.reply,
             reason=ReportReason.SPAM,
             submission_key=uuid4(),
+        )
+
+        with transaction.atomic():
+            with self.assertRaises(IntegrityError):
+                ContentReport.objects.create(
+                    server=self.server,
+                    reporter=self.reporter,
+                    thread=self.thread,
+                    reason=ReportReason.BULLYING,
+                    submission_key=uuid4(),
+                )
+        with transaction.atomic():
+            with self.assertRaises(IntegrityError):
+                ContentReport.objects.create(
+                    server=self.server,
+                    reporter=self.reporter,
+                    reply=self.reply,
+                    reason=ReportReason.HARASSMENT,
+                    submission_key=uuid4(),
+                )
+
+        self.assertEqual(
+            ContentReport.objects.filter(reporter=self.reporter).count(),
+            2,
+        )
+
+    def test_unrelated_integrity_error_is_not_masked(self):
+        existing = self._file_reply_report()
+        reports = mock.MagicMock()
+        reports.filter.return_value.first.return_value = None
+        error = IntegrityError("An unrelated database constraint failed.")
+        cause = Exception("Unrelated database constraint")
+        cause.sqlite_errorname = "SQLITE_CONSTRAINT_CHECK"
+        error.__cause__ = cause
+        reports.get_or_create.side_effect = error
+
+        with mock.patch(
+            "apps.moderation.services.ContentReport.objects.using",
+            return_value=reports,
+        ):
+            with self.assertRaises(IntegrityError) as caught:
+                submit_content_report(
+                    reporter=self.reporter,
+                    reply=self.reply,
+                    reason=ReportReason.SPAM,
+                    submission_key=uuid4(),
+                )
+        self.assertIs(caught.exception, error)
+        self.assertEqual(
+            ContentReport.objects.filter(
+                reporter=self.reporter,
+                reply=self.reply,
+            ).count(),
+            1,
+        )
+        self.assertEqual(existing.reply_id, self.reply.pk)
+
+    def test_queue_is_server_scoped(self):
+        original_report = self._file_reply_report(
+            description="Original server report details.",
+        )
+        other_server = Server.objects.create(
+            name="Other Report Server",
+            slug="other-report-server",
+            created_by=self.author,
+        )
+        other_membership = Membership.objects.create(
+            user=self.author,
+            server=other_server,
+            role=MembershipRole.STUDENT,
+            status=MembershipStatus.ACTIVE,
+        )
+        MembershipSubject.objects.create(
+            membership=other_membership,
+            subject_code="CS101",
+        )
+        other_channel = Channel.objects.create(
+            server=other_server,
+            name="Other Subject",
+            slug="other-subject",
+            subject_code="CS101",
+            channel_type=ChannelType.SUBJECT,
+        )
+        other_thread = Thread.objects.create(
+            channel=other_channel,
+            author=self.author,
+            title="Other server thread",
+            body="Other server body",
+        )
+        ContentReport.objects.create(
+            server=other_server,
+            reporter=self.reporter,
+            thread=other_thread,
+            reason=ReportReason.SPAM,
+            description="Other server report details.",
+        )
+
+        self.client.force_login(self.officer)
+        response = self.client.get(
+            reverse("moderation:report_queue", args=(self.server.pk,))
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, original_report.description)
+        self.assertNotContains(response, "Other server report details.")
+
+    def test_report_description_is_xss_safe_in_queue(self):
+        malicious_description = "<script>alert(1)</script>"
+        self._file_reply_report(description=malicious_description)
+
+        self.client.force_login(self.officer)
+        response = self.client.get(
+            reverse("moderation:report_queue", args=(self.server.pk,))
+        )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertNotContains(response, malicious_description)
+        self.assertContains(
+            response,
+            "&lt;script&gt;alert(1)&lt;/script&gt;",
         )
 
     def test_decision_notifies_only_content_owner_and_duplicate_is_idempotent(self):
@@ -885,12 +1262,14 @@ class ModerationNotificationTests(TestCase):
             reporter=self.reporter,
             reply=self.reply,
             reason=ReportReason.SPAM,
+            description="Original report details.",
             submission_key=submission_key,
         )
         duplicate = submit_content_report(
             reporter=self.reporter,
             reply=self.reply,
             reason=ReportReason.SPAM,
+            description="Original report details.",
             submission_key=submission_key,
         )
 
@@ -901,8 +1280,124 @@ class ModerationNotificationTests(TestCase):
                 reporter=self.reporter,
                 reply=self.reply,
                 reason=ReportReason.BULLYING,
+                description="Original report details.",
                 submission_key=submission_key,
             )
+        with self.assertRaises(ValidationError):
+            submit_content_report(
+                reporter=self.reporter,
+                reply=self.reply,
+                reason=ReportReason.SPAM,
+                description="Changed report details.",
+                submission_key=submission_key,
+            )
+
+
+@skipUnless(
+    connection.vendor == "postgresql",
+    "PostgreSQL duplicate-report concurrency is not verified on this database.",
+)
+class ContentReportConcurrencyTests(TransactionTestCase):
+    def setUp(self):
+        self.author = User.objects.create_user(
+            email="report-race-author@example.com",
+            password="SecurePassword123!",
+            full_name="Race Author",
+            is_email_verified=True,
+        )
+        self.reporter = User.objects.create_user(
+            email="report-race-reporter@example.com",
+            password="SecurePassword123!",
+            full_name="Race Reporter",
+            is_email_verified=True,
+        )
+        self.server = Server.objects.create(
+            name="Report Race Server",
+            slug="report-race-server",
+        )
+        author_membership = Membership.objects.create(
+            user=self.author,
+            server=self.server,
+            role=MembershipRole.STUDENT,
+            status=MembershipStatus.ACTIVE,
+        )
+        MembershipSubject.objects.create(
+            membership=author_membership,
+            subject_code="RACE101",
+        )
+        reporter_membership = Membership.objects.create(
+            user=self.reporter,
+            server=self.server,
+            role=MembershipRole.STUDENT,
+            status=MembershipStatus.ACTIVE,
+        )
+        MembershipSubject.objects.create(
+            membership=reporter_membership,
+            subject_code="RACE101",
+        )
+        channel = Channel.objects.create(
+            server=self.server,
+            name="Race Subject",
+            slug="race-subject",
+            subject_code="RACE101",
+            channel_type=ChannelType.SUBJECT,
+        )
+        self.thread = Thread.objects.create(
+            channel=channel,
+            author=self.author,
+            title="Concurrent report target",
+            body="Thread body",
+        )
+
+    def test_concurrent_same_target_reports_create_one_report(self):
+        barrier = Barrier(2)
+
+        def submit_report(submission_key):
+            connections.close_all()
+            try:
+                reporter = User.objects.get(pk=self.reporter.pk)
+                thread = Thread.objects.get(pk=self.thread.pk)
+                barrier.wait(timeout=10)
+                try:
+                    return submit_content_report(
+                        reporter=reporter,
+                        thread=thread,
+                        reason=ReportReason.SPAM,
+                        description="Concurrent duplicate report.",
+                        submission_key=submission_key,
+                    )
+                except ValidationError as error:
+                    return error
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            outcomes = list(
+                executor.map(
+                    submit_report,
+                    (uuid4(), uuid4()),
+                )
+            )
+
+        successes = [
+            outcome
+            for outcome in outcomes
+            if isinstance(outcome, ContentReport)
+        ]
+        failures = [
+            outcome
+            for outcome in outcomes
+            if isinstance(outcome, ValidationError)
+        ]
+        self.assertEqual(len(successes), 1)
+        self.assertEqual(len(failures), 1)
+        self.assertEqual(
+            ContentReport.objects.filter(
+                reporter=self.reporter,
+                thread=self.thread,
+            ).count(),
+            1,
+        )
 
 
 @skipUnless(

@@ -36,6 +36,7 @@ class ContentReportAdmin(admin.ModelAdmin):
         "thread",
         "reply",
         "reason",
+        "description",
         "submission_key",
         "outcome",
         "outcome_reason",
