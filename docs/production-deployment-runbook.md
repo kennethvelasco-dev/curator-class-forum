@@ -444,6 +444,83 @@ Before restoring any pre-deployment backup:
 
 Do not assume that restoring PostgreSQL automatically restores or reconciles separately stored CoR objects.
 
+### 5.7 ContentReport expand-and-contract rollout
+
+The moderation reporting migration is deliberately split:
+
+1. Migration `0004_contentreport_description_and_more` adds nullable
+   `description`, adds `is_archived` with a database default, and archives
+   deterministic duplicate groups without deleting report data.
+2. Migration `0005_contentreport_target_unique_constraints` reconciles any
+   duplicates created during the expansion window, then installs the
+   per-reporter/per-target uniqueness constraints.
+
+Apply `0004` first. Its nullable description and database default for
+`is_archived` allow older workers to omit those columns. The old application
+may continue to submit reports during this phase, but it cannot be allowed to
+write while `0005` is applied.
+
+Before `0005`, stop or drain every worker that can submit content reports and
+verify a complete mutation cutoff. Render does not stop or drain old workers,
+and this repository does not provide a verified provider control that stops
+all database writes. If that cutoff cannot be proven, block `0005`; do not
+assume that application-level duplicate handling protects workers still
+running the old code.
+
+The project has no automated mechanism that can verify whether an old
+report-writing worker remains active. Disabling Render Auto Deploy is not a
+worker cutoff, and the repository does not support a maintenance mode or a
+provider-supported mutation cutoff. Do not add an environment variable or
+worker-count check as a substitute; neither can prove that every write path
+has stopped.
+
+Mandatory operator sequence:
+
+1. Apply migration `0004` first and verify that the nullable `description`
+   column and `is_archived` database default are present.
+2. Keep old workers running only during the 0004 compatibility window.
+3. Immediately before applying 0005, stop or drain every old worker that can
+   submit content reports, and verify through an external provider control or
+   a manually verified service suspension that no report-writing database
+   connection remains.
+4. If that verification is unavailable, block 0005. Do not apply it merely
+   because the runbook instructs an operator to drain workers.
+5. Apply 0005 while the verified cutoff remains active.
+6. Deploy the matching application release, verify report submission and
+   duplicate rejection, then restore traffic.
+
+Migration 0005 must not run before the old-worker drain because its unique
+constraints reject inserts from workers that do not understand the new
+archive-aware uniqueness rules. Application-level handling in the new release
+cannot protect workers that are still running old code.
+
+After `0005` succeeds, deploy the matching application release and verify
+report submission, duplicate rejection, and the archived-report behavior.
+For rollback, reverse `0005` before rolling back to an application release
+that does not know the target uniqueness constraints. Reversing `0004`
+restores every archived report to active state and removes the expanded
+columns; it is not a substitute for removing `0005` constraints.
+
+Reversing 0004 necessarily removes the `description` column. Any
+user-provided report description stored in that column is therefore lost
+after rollback. Duplicate rows remain, decision outcomes/reasons/actors/times
+remain, and the `is_archived` marker is removed. A rollback that must retain
+descriptions requires a verified database backup or a separate forward-fix
+that preserves descriptions before 0004 is reversed; the reverse migration
+cannot reconstruct descriptions that no longer exist.
+
+### SQLite concurrency limitation
+
+The repository's deterministic SQLite lock-recovery tests inject
+`OperationalError` at the service boundary and verify that only a confirmed
+existing report is returned. A real concurrent SQLite insert integration test
+was investigated with two Django connections and a barrier after the initial
+target lookup. The shared-memory test database produced a persistent
+read-to-write lock cycle; the bounded recovery window exhausted without a
+confirmed report. The test database therefore cannot reliably reproduce a
+real concurrent insert race without becoming flaky. Do not claim the synthetic
+lock-recovery tests prove an actual SQLite concurrent insert.
+
 ---
 
 ## 6. Application deploy (existing service)

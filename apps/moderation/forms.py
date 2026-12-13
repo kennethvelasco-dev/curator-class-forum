@@ -17,6 +17,25 @@ class ContentReportForm(forms.Form):
         widget=forms.HiddenInput,
     )
     reason = forms.ChoiceField(choices=ReportReason.choices)
+    description = forms.CharField(
+        required=False,
+        max_length=4000,
+        strip=True,
+        widget=forms.Textarea(
+            attrs={
+                "rows": 5,
+                "maxlength": 4000,
+            }
+        ),
+    )
+
+    def clean_description(self):
+        description = self.cleaned_data["description"].strip()
+        if "\x00" in description:
+            raise forms.ValidationError(
+                "The description cannot contain null characters."
+            )
+        return description
 
 
 class AbuseOfAuthorityReportForm(forms.ModelForm):

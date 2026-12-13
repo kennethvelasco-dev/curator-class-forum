@@ -27,7 +27,14 @@ def _is_authorized_admin(request):
 
 @admin.register(ContentReport)
 class ContentReportAdmin(admin.ModelAdmin):
-    list_display = ("pk", "server", "reason", "outcome", "created_at")
+    list_display = (
+        "pk",
+        "server",
+        "reason",
+        "is_archived",
+        "outcome",
+        "created_at",
+    )
     list_filter = ("reason", "outcome")
     search_fields = ("submission_key",)
     readonly_fields = (
@@ -36,6 +43,8 @@ class ContentReportAdmin(admin.ModelAdmin):
         "thread",
         "reply",
         "reason",
+        "description",
+        "is_archived",
         "submission_key",
         "outcome",
         "outcome_reason",

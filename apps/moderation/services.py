@@ -2,8 +2,9 @@
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.contrib.auth import get_user_model
-from django.db import transaction
+from django.db import IntegrityError, OperationalError, connections, transaction
 from django.utils import timezone
+from time import sleep
 
 from apps.discussions.models import Reply, Thread
 from apps.moderation.models import (
@@ -21,6 +22,181 @@ from apps.servers.models import (
     Server,
 )
 from apps.servers.services.access import user_can_access_channel
+
+
+TARGET_REPORT_UNIQUE_CONSTRAINTS = frozenset(
+    {
+        "moderation_report_reporter_thread_unique",
+        "moderation_report_reporter_reply_unique",
+    }
+)
+SUBMISSION_KEY_UNIQUE_CONSTRAINT = "moderation_report_submission_unique"
+SQLITE_LOCK_ERROR_NAMES = frozenset(
+    {
+        "SQLITE_BUSY",
+        "SQLITE_BUSY_RECOVERY",
+        "SQLITE_LOCKED",
+        "SQLITE_LOCKED_SHAREDCACHE",
+    }
+)
+SQLITE_LOCK_MESSAGE_PREFIXES = (
+    "database is locked",
+    "database schema is locked",
+    "database table is locked",
+)
+SQLITE_LOCK_RETRY_ATTEMPTS = 3
+SQLITE_LOCK_RETRY_DELAY = 0.01
+
+
+def _integrity_error_constraint_name(error, *, db_alias):
+    """Return the database constraint name without parsing error messages."""
+    cause = error.__cause__
+    vendor = connections[db_alias].vendor
+    if vendor == "postgresql":
+        return getattr(getattr(cause, "diag", None), "constraint_name", None)
+    if vendor == "sqlite":
+        error_name = getattr(cause, "sqlite_errorname", None)
+        if error_name == "SQLITE_CONSTRAINT_UNIQUE":
+            return "unique"
+    return None
+
+
+def _is_sqlite_lock_error(error, *, db_alias):
+    if connections[db_alias].vendor != "sqlite":
+        return False
+    cause = error.__cause__
+    error_code = getattr(cause, "sqlite_errorcode", None)
+    if error_code is not None and error_code & 0xFF in {5, 6}:
+        return True
+    if (
+        getattr(cause, "sqlite_errorname", None)
+        in SQLITE_LOCK_ERROR_NAMES
+    ):
+        return True
+    messages = (
+        str(cause).strip().lower(),
+        str(error).strip().lower(),
+    )
+    return any(
+        message.startswith(prefix)
+        for message in messages
+        for prefix in SQLITE_LOCK_MESSAGE_PREFIXES
+    )
+
+
+def _resolve_existing_report(
+    *,
+    reports,
+    reporter_id,
+    submission_key,
+    target_filter,
+    report_matches,
+    constraint_name,
+):
+    existing_for_target = reports.filter(
+        reporter_id=reporter_id,
+        is_archived=False,
+        **target_filter,
+    ).first()
+    existing_for_key = reports.filter(
+        reporter_id=reporter_id,
+        submission_key=submission_key,
+    ).first()
+
+    if constraint_name in TARGET_REPORT_UNIQUE_CONSTRAINTS:
+        if existing_for_target is None:
+            return None
+        if existing_for_target.submission_key == submission_key:
+            if not report_matches(existing_for_target):
+                raise ValidationError(
+                    "This report submission key was already used."
+                )
+            return existing_for_target
+        raise ValidationError("You have already reported this content.")
+
+    if constraint_name == SUBMISSION_KEY_UNIQUE_CONSTRAINT:
+        if existing_for_key is None:
+            return None
+        if not report_matches(existing_for_key):
+            raise ValidationError(
+                "This report submission key was already used."
+            )
+        return existing_for_key
+
+    if constraint_name == "unique":
+        if existing_for_key is not None:
+            if (
+                existing_for_target is not None
+                and existing_for_key.pk != existing_for_target.pk
+            ):
+                return None
+            if not report_matches(existing_for_key):
+                raise ValidationError(
+                    "This report submission key was already used."
+                )
+            return existing_for_key
+        if existing_for_target is not None:
+            if existing_for_target.submission_key == submission_key:
+                if not report_matches(existing_for_target):
+                    raise ValidationError(
+                        "This report submission key was already used."
+                    )
+                return existing_for_target
+            raise ValidationError(
+                "You have already reported this content."
+            )
+        return None
+
+    if constraint_name == "sqlite_lock":
+        if existing_for_target is not None:
+            if existing_for_target.submission_key == submission_key:
+                if not report_matches(existing_for_target):
+                    raise ValidationError(
+                        "This report submission key was already used."
+                    )
+                return existing_for_target
+            raise ValidationError(
+                "You have already reported this content."
+            )
+        if existing_for_key is not None:
+            if not report_matches(existing_for_key):
+                raise ValidationError(
+                    "This report submission key was already used."
+                )
+            return existing_for_key
+        return None
+
+    raise ValueError("Unrecognized report constraint.")
+
+
+def _retry_existing_report_after_sqlite_lock(
+    *,
+    reports,
+    reporter_id,
+    submission_key,
+    target_filter,
+    report_matches,
+    db_alias,
+):
+    for attempt in range(SQLITE_LOCK_RETRY_ATTEMPTS):
+        try:
+            return _resolve_existing_report(
+                reports=reports,
+                reporter_id=reporter_id,
+                submission_key=submission_key,
+                target_filter=target_filter,
+                report_matches=report_matches,
+                constraint_name="sqlite_lock",
+            )
+        except OperationalError as error:
+            if (
+                not _is_sqlite_lock_error(error, db_alias=db_alias)
+                or attempt == SQLITE_LOCK_RETRY_ATTEMPTS - 1
+            ):
+                raise
+            connections[db_alias].close()
+            sleep(SQLITE_LOCK_RETRY_DELAY)
+    raise AssertionError("SQLite lock retry exhausted.")
 
 
 def _require_verified_user(user, *, db_alias):
@@ -50,6 +226,7 @@ def submit_content_report(
     reporter,
     reason,
     submission_key,
+    description="",
     thread=None,
     reply=None,
 ):
@@ -63,29 +240,120 @@ def submit_content_report(
     db_alias = post._state.db
     if reason not in ReportReason.values:
         raise ValidationError("Select a valid report reason.")
+    if description is None:
+        description = ""
+    if not isinstance(description, str):
+        raise ValidationError("A valid report description is required.")
+    if "\x00" in description:
+        raise ValidationError(
+            "The report description cannot contain null characters."
+        )
+    description = description.strip()
+    if len(description) > 4000:
+        raise ValidationError("The report description cannot exceed 4,000 characters.")
     _require_verified_user(reporter, db_alias=db_alias)
     if not user_can_access_channel(reporter, channel):
         raise PermissionDenied
 
-    with transaction.atomic(using=db_alias):
-        report, created = ContentReport.objects.using(db_alias).get_or_create(
+    target_filter = (
+        {"thread_id": thread.pk}
+        if thread is not None
+        else {"reply_id": reply.pk}
+    )
+
+    def report_matches(report):
+        return (
+            report.submission_key == submission_key
+            and report.server_id == server.pk
+            and report.thread_id == (thread.pk if thread is not None else None)
+            and report.reply_id == (reply.pk if reply is not None else None)
+            and report.reason == reason
+            and (report.description or "") == description
+        )
+
+    try:
+        with transaction.atomic(using=db_alias):
+            reports = ContentReport.objects.using(db_alias)
+            existing_for_target = reports.filter(
+                reporter_id=reporter.pk,
+                is_archived=False,
+                **target_filter,
+            ).first()
+            if existing_for_target is not None:
+                if existing_for_target.submission_key == submission_key:
+                    if not report_matches(existing_for_target):
+                        raise ValidationError(
+                            "This report submission key was already used."
+                        )
+                    return existing_for_target
+                raise ValidationError(
+                    "You have already reported this content."
+                )
+
+            try:
+                with transaction.atomic(using=db_alias):
+                    report, created = reports.get_or_create(
+                        reporter_id=reporter.pk,
+                        submission_key=submission_key,
+                        defaults={
+                            "server_id": server.pk,
+                            "thread_id": (
+                                thread.pk if thread is not None else None
+                            ),
+                            "reply_id": (
+                                reply.pk if reply is not None else None
+                            ),
+                            "reason": reason,
+                            "description": description,
+                            "is_archived": False,
+                        },
+                    )
+            except IntegrityError as error:
+                constraint_name = _integrity_error_constraint_name(
+                    error,
+                    db_alias=db_alias,
+                )
+                recognized_constraints = (
+                    *TARGET_REPORT_UNIQUE_CONSTRAINTS,
+                    SUBMISSION_KEY_UNIQUE_CONSTRAINT,
+                    "unique",
+                )
+                if constraint_name not in recognized_constraints:
+                    raise
+
+                existing_report = _resolve_existing_report(
+                    reports=reports,
+                    reporter_id=reporter.pk,
+                    submission_key=submission_key,
+                    target_filter=target_filter,
+                    report_matches=report_matches,
+                    constraint_name=constraint_name,
+                )
+                if existing_report is None:
+                    raise
+                return existing_report
+
+            if not created and not report_matches(report):
+                raise ValidationError(
+                    "This report submission key was already used."
+                )
+        return report
+    except OperationalError as error:
+        if not _is_sqlite_lock_error(error, db_alias=db_alias):
+            raise
+
+        reports = ContentReport.objects.using(db_alias)
+        existing_report = _retry_existing_report_after_sqlite_lock(
+            reports=reports,
             reporter_id=reporter.pk,
             submission_key=submission_key,
-            defaults={
-                "server_id": server.pk,
-                "thread_id": thread.pk if thread is not None else None,
-                "reply_id": reply.pk if reply is not None else None,
-                "reason": reason,
-            },
+            target_filter=target_filter,
+            report_matches=report_matches,
+            db_alias=db_alias,
         )
-        if not created and (
-            report.server_id != server.pk
-            or report.thread_id != (thread.pk if thread is not None else None)
-            or report.reply_id != (reply.pk if reply is not None else None)
-            or report.reason != reason
-        ):
-            raise ValidationError("This report submission key was already used.")
-    return report
+        if existing_report is None:
+            raise
+        return existing_report
 
 
 def submit_abuse_of_authority_report(
