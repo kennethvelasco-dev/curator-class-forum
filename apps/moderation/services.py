@@ -146,6 +146,12 @@ def decide_content_report(*, report_id, actor, outcome, reason):
         ).exists():
             raise PermissionDenied
 
+        if not isinstance(reason, str):
+            raise ValidationError("A valid moderation outcome and reason are required.")
+        reason = reason.strip()
+        if not reason or len(reason) > 2000:
+            raise ValidationError("A valid moderation outcome and reason are required.")
+
         if report.outcome:
             if report.outcome == outcome and report.outcome_reason == reason:
                 return report
@@ -169,13 +175,9 @@ def decide_content_report(*, report_id, actor, outcome, reason):
             post_server_id = post.thread.channel.server_id
         if post_server_id != report.server_id:
             raise ValidationError("The reported content no longer belongs to this server.")
-        if not isinstance(reason, str):
-            raise ValidationError("A valid moderation outcome and reason are required.")
-        reason = reason.strip()
         if (
             outcome not in ModerationOutcome.values
             or not reason
-            or len(reason) > 2000
         ):
             raise ValidationError("A valid moderation outcome and reason are required.")
 

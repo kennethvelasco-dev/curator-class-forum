@@ -215,19 +215,29 @@ class ModerationNotificationTests(TestCase):
             target=self.reply,
         )
 
+    def test_whitespace_padded_repeat_is_idempotent(self):
+        report = self._file_reply_report()
+        reason = "The reply is unrelated spam."
+        decide_content_report(
+            report_id=report.pk,
+            actor=self.officer,
+            outcome=ModerationOutcome.HIDDEN,
+            reason=reason,
+        )
+
         duplicate = decide_content_report(
             report_id=report.pk,
             actor=self.officer,
             outcome=ModerationOutcome.HIDDEN,
-            reason="The reply is unrelated spam.",
+            reason=f"  {reason}  ",
         )
 
         self.assertEqual(duplicate.pk, report.pk)
-        self.assertEqual(Notification.objects.count(), 1)
         self.assertEqual(
             ModerationAuditLog.objects.filter(report=report).count(),
             1,
         )
+        self.assertEqual(Notification.objects.count(), 1)
         self._assert_moderation_audit(
             report=report,
             actor=self.officer,
@@ -328,6 +338,20 @@ class ModerationNotificationTests(TestCase):
             "Your thread was removed by a moderator. Reason: " + reason,
         )
         self.assertEqual(Notification.objects.count(), 1)
+
+        self.client.force_login(self.reporter)
+        unauthorized_page = self.client.get(
+            reverse("discussions:thread_detail", args=(self.thread.pk,))
+        )
+        self.assertEqual(unauthorized_page.status_code, 404)
+
+        self.client.force_login(self.author)
+        author_page = self.client.get(
+            reverse("discussions:thread_detail", args=(self.thread.pk,))
+        )
+        self.assertEqual(author_page.status_code, 200)
+        self.assertContains(author_page, self.thread.body)
+        self.assertContains(author_page, reason)
 
     def test_http_moderation_form_strips_valid_reason_whitespace(self):
         report = self._file_reply_report()
@@ -541,6 +565,7 @@ class ModerationNotificationTests(TestCase):
             ("inactive user", inactive, 302),
             ("inactive membership", inactive_membership, 403),
             ("other-server officer", other_officer, 403),
+            ("staff administrator", self.admin, 403),
         )
         for label, actor, expected_status in actors:
             with self.subTest(actor=label):
@@ -1026,6 +1051,32 @@ class ModerationNotificationTests(TestCase):
         )
         self.assertContains(owner_page, self.reply.body)
         self.assertContains(owner_page, "The reply contains prohibited material.")
+
+    def test_hidden_reply_author_can_see_reason_but_other_member_cannot(self):
+        report = self._file_reply_report()
+        reason = "The reply is unrelated spam."
+        decide_content_report(
+            report_id=report.pk,
+            actor=self.officer,
+            outcome=ModerationOutcome.HIDDEN,
+            reason=reason,
+        )
+
+        self.client.force_login(self.reporter)
+        other_member_page = self.client.get(
+            reverse("discussions:thread_detail", args=(self.thread.pk,))
+        )
+        self.assertEqual(other_member_page.status_code, 200)
+        self.assertNotContains(other_member_page, self.reply.body)
+        self.assertNotContains(other_member_page, reason)
+
+        self.client.force_login(self.author)
+        author_page = self.client.get(
+            reverse("discussions:thread_detail", args=(self.thread.pk,))
+        )
+        self.assertEqual(author_page.status_code, 200)
+        self.assertContains(author_page, self.reply.body)
+        self.assertContains(author_page, reason)
 
     def test_content_report_rejects_wrong_server_access(self):
         report_key = uuid4()
