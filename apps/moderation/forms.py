@@ -29,6 +29,14 @@ class ContentReportForm(forms.Form):
         ),
     )
 
+    def clean_description(self):
+        description = self.cleaned_data["description"].strip()
+        if "\x00" in description:
+            raise forms.ValidationError(
+                "The description cannot contain null characters."
+            )
+        return description
+
 
 class AbuseOfAuthorityReportForm(forms.ModelForm):
     submission_key = forms.UUIDField(

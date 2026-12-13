@@ -132,7 +132,7 @@ def report_queue(request, server_id):
     ):
         raise PermissionDenied
     reports = (
-        ContentReport.objects.filter(server=server)
+        ContentReport.objects.filter(server=server, is_archived=False)
         .select_related("thread", "reply__thread")
         .order_by("created_at", "pk")
     )
@@ -308,6 +308,7 @@ def decide_report(request, report_id):
             "reply__thread",
         ),
         pk=report_id,
+        is_archived=False,
     )
     if (
         not request.user.is_active
@@ -353,6 +354,7 @@ def decide_report(request, report_id):
         {
             "server_name": report.server.name,
             "report_reason": report.get_reason_display(),
+            "report_description": report.description or "",
             "target_label": (
                 "Thread" if report.thread_id is not None else "Reply on"
             ),
