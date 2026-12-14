@@ -166,7 +166,7 @@ class AbuseOfAuthorityReport(models.Model):
         blank=True,
     )
     resolved_at = models.DateTimeField(null=True, blank=True)
-    resolution_note = models.TextField(blank=True, default="")
+    resolution_note = models.TextField(blank=True, default="", db_default="")
 
     class Meta:
         ordering = ("created_at", "pk")

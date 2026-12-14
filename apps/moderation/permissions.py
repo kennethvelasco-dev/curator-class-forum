@@ -19,6 +19,10 @@ def server_has_open_authority_report(server):
 def admin_may_inspect_server(user, server):
     if not getattr(user, "is_active", False):
         return False
+    # Logically deleted servers (is_active=False, see server_deletion service)
+    # are never inspectable, even with an open authority report.
+    if not getattr(server, "is_active", False):
+        return False
     from apps.accounts.decorators import is_platform_admin
 
     if not is_platform_admin(user):

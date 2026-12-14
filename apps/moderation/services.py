@@ -516,6 +516,13 @@ def resolve_abuse_of_authority_report(*, report_id, admin, note):
         raise PermissionDenied
 
     with transaction.atomic(using=db_alias):
+        # Lock the Server row before the authority-report row, matching the
+        # lock ordering in record_authorship_view. Investigation views hold
+        # the Server lock while checking open-report eligibility and fetching
+        # protected content, so resolution cannot commit in between.
+        Server.objects.using(db_alias).select_for_update().get(
+            pk=report_record.server_id
+        )
         report = (
             AbuseOfAuthorityReport.objects.using(db_alias)
             .select_for_update()
