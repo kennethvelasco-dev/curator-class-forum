@@ -511,6 +511,14 @@ def authority_report_dashboard(request):
 @require_http_methods(["GET", "POST"])
 def authority_report_detail(request, report_id):
     report = get_object_or_404(AbuseOfAuthorityReport.objects.select_related("server"), pk=report_id)
+    from apps.moderation.permissions import admin_may_inspect_server
+
+    # The "Inspect server" link reflects current server-level eligibility.
+    # Another open report for this server may still grant access even when
+    # this report is resolved, so eligibility is computed here, not from the
+    # current report's status alone.
+    can_inspect = admin_may_inspect_server(request.user, report.server)
+
     if request.method == "POST":
         if report.status == "resolved":
             messages.error(request, "Already resolved.")
@@ -526,7 +534,11 @@ def authority_report_detail(request, report_id):
                 return redirect("moderation:authority_report_detail", report_id=report.pk)
     else:
         form = AuthorityReportResolveForm()
-    return render(request, "moderation/authority_report_detail.html", {"report": report, "form": form})
+    return render(
+        request,
+        "moderation/authority_report_detail.html",
+        {"report": report, "form": form, "can_inspect": can_inspect},
+    )
 
 
 @never_cache

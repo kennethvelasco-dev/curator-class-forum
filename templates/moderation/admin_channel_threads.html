@@ -2,4 +2,6 @@
 {% block content %}
 <h1>Threads — {{ channel.name }}</h1>
 {% for t in page.object_list %}<p><a href="{% url 'moderation:admin_thread_detail' t.pk %}">{{ t.title }}</a> ({{ t.moderation_status }})</p>{% endfor %}
+{% if page.has_previous %}<a href="?page={{ page.previous_page_number }}">Prev</a>{% endif %}
+{% if page.has_next %}<a href="?page={{ page.next_page_number }}">Next</a>{% endif %}
 {% endblock %}

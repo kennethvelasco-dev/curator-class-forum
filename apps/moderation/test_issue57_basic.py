@@ -19,19 +19,15 @@ class Issue57BasicTests(TestCase):
 
     def test_dashboard_admin_access(self):
         self.client.force_login(self.admin)
-        # platform admin check may require is_platform_admin; if not, skip
         resp = self.client.get(reverse("moderation:authority_report_dashboard"))
-        self.assertIn(resp.status_code, (200, 302, 403))
+        self.assertEqual(resp.status_code, 200)
 
     def test_resolve_requires_note(self):
         from django.core.exceptions import ValidationError
-        try:
+        with self.assertRaises(ValidationError):
             resolve_abuse_of_authority_report(report_id=self.report.pk, admin=self.admin, note="   ")
-            self.fail("expected")
-        except (ValidationError, Exception):
-            pass
 
     def test_detail_access(self):
         self.client.force_login(self.admin)
         resp = self.client.get(reverse("moderation:authority_report_detail", args=(self.report.pk,)))
-        self.assertIn(resp.status_code, (200, 302, 403))
+        self.assertEqual(resp.status_code, 200)

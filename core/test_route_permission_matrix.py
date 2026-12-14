@@ -52,6 +52,11 @@ ADMIN_ROUTES = frozenset(
         "servers:server_request_cor",
         "servers:admin_delete_server",
         "moderation:admin_audit_log",
+        "moderation:authority_report_dashboard",
+        "moderation:authority_report_detail",
+        "moderation:admin_server_channels",
+        "moderation:admin_channel_threads",
+        "moderation:admin_thread_detail",
     }
 )
 
@@ -136,6 +141,10 @@ ROUTE_REVERSE_KWARGS = {
     "moderation:decide_report": {"report_id": 1},
     "moderation:report_abuse_of_authority": {"server_id": 1},
     "moderation:view_authorship": {"report_id": 1},
+    "moderation:authority_report_detail": {"report_id": 1},
+    "moderation:admin_server_channels": {"server_id": 1},
+    "moderation:admin_channel_threads": {"server_id": 1, "channel_id": 1},
+    "moderation:admin_thread_detail": {"thread_id": 1},
     "notifications:open": {"notification_id": 1},
     "notifications:mark_read": {"notification_id": 1},
 }

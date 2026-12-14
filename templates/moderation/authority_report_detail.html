@@ -9,5 +9,7 @@
 {% else %}
 <p>Resolved by {{ report.resolved_by }} at {{ report.resolved_at }}: {{ report.resolution_note }}</p>
 {% endif %}
+{% if can_inspect %}
 <a href="{% url 'moderation:admin_server_channels' report.server.pk %}">Inspect server</a>
+{% endif %}
 {% endblock %}

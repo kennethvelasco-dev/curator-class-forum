@@ -507,13 +507,12 @@ def resolve_abuse_of_authority_report(*, report_id, admin, note):
         raise ValidationError("A valid resolution note is required.")
     from apps.accounts.models import User
 
+    # Base authorization on fresh persisted platform-admin state, not a stale
+    # in-memory `admin` object. The database result controls the decision.
     is_admin = User.objects.using(db_alias).filter(
         pk=admin.pk, is_active=True, is_staff=True
     ).exists()
-    # platform admin check via helper
-    from apps.accounts.decorators import is_platform_admin
-
-    if not (admin.is_active and is_platform_admin(admin)):
+    if not is_admin:
         raise PermissionDenied
 
     with transaction.atomic(using=db_alias):
@@ -593,7 +592,7 @@ def record_authorship_view(
                 raise PermissionDenied
             authority_report = AbuseOfAuthorityReport.objects.using(
                 db_alias
-            ).filter(
+            ).select_for_update().filter(
                 pk=authority_report_id,
                 server_id=server.pk,
                 status="open",

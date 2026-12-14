@@ -114,7 +114,7 @@ class AuthorshipViewForm(forms.Form):
     def __init__(self, *args, server, is_platform_admin, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["authority_report"].queryset = (
-            AbuseOfAuthorityReport.objects.filter(server=server)
+            AbuseOfAuthorityReport.objects.filter(server=server, status="open")
             .order_by("created_at", "pk")
         )
         self.fields["authority_report"].required = is_platform_admin

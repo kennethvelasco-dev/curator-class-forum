@@ -3,7 +3,7 @@
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from queue import Queue
-from threading import Barrier
+from threading import Barrier, Event
 from time import monotonic, sleep
 from unittest import skipUnless
 from unittest import mock
@@ -25,7 +25,7 @@ from django.utils import timezone
 
 from apps.channels.models import Channel, ChannelType
 from apps.discussions.models import ModerationStatus, Reply, Thread
-from apps.moderation.forms import ContentReportForm
+from apps.moderation.forms import AuthorshipViewForm, ContentReportForm
 from apps.moderation.models import (
     AbuseOfAuthorityReport,
     AuditAction,
@@ -37,6 +37,7 @@ from apps.moderation.models import (
 from apps.moderation.services import (
     decide_content_report,
     record_authorship_view,
+    resolve_abuse_of_authority_report,
     submit_abuse_of_authority_report,
     submit_content_report,
 )
@@ -1603,6 +1604,94 @@ class ModerationNotificationTests(TestCase):
         self.assertEqual(Notification.objects.count(), 0)
         self.assertEqual(ModerationAuditLog.objects.count(), 0)
 
+    def test_resolve_uses_fresh_admin_state_not_stale_object(self):
+        """A stale in-memory admin object cannot authorize resolution.
+
+        The service must decide authorization from fresh persisted platform-admin
+        state, so deactivating staff status in the database (without touching the
+        in-memory object) must reject resolution even though the object still
+        reports is_staff=True.
+        """
+        authority_report = submit_abuse_of_authority_report(
+            reporter=self.reporter,
+            server=self.server,
+            description="A server official misused their authority.",
+            submission_key=uuid4(),
+        )
+        stale_admin = self.admin
+        User.objects.filter(pk=self.admin.pk).update(is_staff=False)
+        self.assertTrue(stale_admin.is_staff)
+        self.assertFalse(User.objects.get(pk=self.admin.pk).is_staff)
+
+        with self.assertRaises(PermissionDenied):
+            resolve_abuse_of_authority_report(
+                report_id=authority_report.pk,
+                admin=stale_admin,
+                note="Resolved after review.",
+            )
+        authority_report.refresh_from_db()
+        self.assertEqual(authority_report.status, "open")
+
+    def test_authorship_view_denied_after_authority_report_resolved(self):
+        """Resolving the open authority report revokes admin authorship access.
+
+        Once the report is resolved, a protected authorship disclosure that
+        references it must be denied, with no audit record or notification
+        created.
+        """
+        report = self._file_reply_report()
+        authority_report = submit_abuse_of_authority_report(
+            reporter=self.reporter,
+            server=self.server,
+            description="A server official misused their authority.",
+            submission_key=uuid4(),
+        )
+        resolve_abuse_of_authority_report(
+            report_id=authority_report.pk,
+            admin=self.admin,
+            note="Resolved after review.",
+        )
+        authority_report.refresh_from_db()
+        self.assertEqual(authority_report.status, "resolved")
+
+        with self.assertRaises(PermissionDenied):
+            record_authorship_view(
+                report_id=report.pk,
+                viewer=self.admin,
+                reason="Should not disclose after resolution.",
+                submission_key=uuid4(),
+                authority_report_id=authority_report.pk,
+            )
+        self.assertEqual(Notification.objects.count(), 0)
+        self.assertEqual(ModerationAuditLog.objects.count(), 0)
+
+    def test_authorship_view_form_excludes_resolved_reports(self):
+        """The authorship selector only offers open authority reports."""
+        report = self._file_reply_report()
+        open_report = submit_abuse_of_authority_report(
+            reporter=self.reporter,
+            server=self.server,
+            description="Open abuse report.",
+            submission_key=uuid4(),
+        )
+        resolved_report = submit_abuse_of_authority_report(
+            reporter=self.reporter,
+            server=self.server,
+            description="Resolved abuse report.",
+            submission_key=uuid4(),
+        )
+        resolve_abuse_of_authority_report(
+            report_id=resolved_report.pk,
+            admin=self.admin,
+            note="Resolved.",
+        )
+        form = AuthorshipViewForm(server=self.server, is_platform_admin=True)
+        offered_pks = set(
+            form.fields["authority_report"].queryset.values_list("pk", flat=True)
+        )
+        self.assertIn(open_report.pk, offered_pks)
+        self.assertNotIn(resolved_report.pk, offered_pks)
+
     def test_owner_can_see_moderation_reason_but_other_members_cannot(self):
         report = self._file_reply_report()
         decide_content_report(
@@ -2807,3 +2896,150 @@ class AuthorshipViewDeletionRaceTests(TransactionTestCase):
             self.reply.moderation_status,
             ModerationOutcome.HIDDEN,
         )
+
+
+@skipUnless(
+    connection.vendor == "postgresql",
+    "PostgreSQL row-lock concurrency is not verified on this database.",
+)
+class AuthorityReportResolutionConcurrencyTests(TransactionTestCase):
+    """Race between resolving the final open authority report and recording
+    an authorship disclosure using that report.
+
+    Resolution and disclosure both take select_for_update() on the same
+    authority-report row. Once resolution commits with status="resolved",
+    a concurrent disclosure must observe the resolved status and be denied,
+    leaving no audit record or notification.
+    """
+
+    def setUp(self):
+        self.admin = User.objects.create_user(
+            email="conc-admin@example.com",
+            password="SecurePassword123!",
+            full_name="Concurrency Admin",
+            is_email_verified=True,
+            is_staff=True,
+        )
+        self.student = User.objects.create_user(
+            email="conc-student@example.com",
+            password="SecurePassword123!",
+            full_name="Concurrency Student",
+            is_email_verified=True,
+        )
+        self.server = Server.objects.create(
+            name="Concurrency Server", slug="conc-server", created_by=self.student
+        )
+        Membership.objects.create(
+            user=self.student,
+            server=self.server,
+            role=MembershipRole.PRESIDENT,
+            status=MembershipStatus.ACTIVE,
+        )
+        self.authority_report = AbuseOfAuthorityReport.objects.create(
+            server=self.server,
+            reporter=self.student,
+            description="Open abuse report for concurrency test.",
+            submission_key=uuid4(),
+        )
+        self.author = User.objects.create_user(
+            email="conc-author@example.com",
+            password="SecurePassword123!",
+            full_name="Concurrency Author",
+            is_email_verified=True,
+        )
+        author_membership = Membership.objects.create(
+            user=self.author,
+            server=self.server,
+            role=MembershipRole.STUDENT,
+            status=MembershipStatus.ACTIVE,
+        )
+        MembershipSubject.objects.create(
+            membership=author_membership, subject_code="CONC101"
+        )
+        channel = Channel.objects.create(
+            server=self.server,
+            name="Subject",
+            slug="subject",
+            channel_type=ChannelType.SUBJECT,
+            subject_code="CONC101",
+        )
+        self.thread = Thread.objects.create(
+            channel=channel,
+            author=self.author,
+            title="Reported thread",
+            body="Thread body",
+            is_anonymous=True,
+        )
+        self.reply = Reply.objects.create(
+            thread=self.thread,
+            author=self.author,
+            body="Anonymous reply",
+            is_anonymous=True,
+        )
+        self.content_report = ContentReport.objects.create(
+            server=self.server,
+            reporter=self.student,
+            reply=self.reply,
+            reason=ReportReason.SPAM,
+        )
+
+    def test_resolved_report_blocks_concurrent_authorship_disclosure(self):
+        lock_held = Event()
+        go = Event()
+        outcome = {}
+
+        def resolve_report():
+            connections.close_all()
+            try:
+                with transaction.atomic():
+                    report = (
+                        AbuseOfAuthorityReport.objects.select_for_update()
+                        .get(pk=self.authority_report.pk)
+                    )
+                    lock_held.set()
+                    go.wait(timeout=30)
+                    report.status = "resolved"
+                    report.resolved_by_id = self.admin.pk
+                    report.resolved_at = timezone.now()
+                    report.resolution_note = "Resolved after review."
+                    report.save()
+            finally:
+                connections.close_all()
+
+        def disclose_authorship():
+            connections.close_all()
+            try:
+                lock_held.wait(timeout=30)
+                try:
+                    record_authorship_view(
+                        report_id=self.content_report.pk,
+                        viewer=User.objects.get(pk=self.admin.pk),
+                        reason="Should be denied after resolution.",
+                        submission_key=uuid4(),
+                        authority_report_id=self.authority_report.pk,
+                    )
+                    outcome["error"] = None
+                except PermissionDenied:
+                    outcome["error"] = "PermissionDenied"
+                except Exception as exc:  # noqa: BLE001
+                    outcome["error"] = exc
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            resolve_future = executor.submit(resolve_report)
+            disclose_future = executor.submit(disclose_authorship)
+
+            # Ensure the resolver acquires the row lock before the discloser proceeds.
+            lock_held.wait(timeout=30)
+            go.set()
+
+            resolve_future.result(timeout=60)
+            disclose_future.result(timeout=60)
+
+        self.assertEqual(outcome.get("error"), "PermissionDenied")
+        self.authority_report.refresh_from_db()
+        self.assertEqual(self.authority_report.status, "resolved")
+        self.assertEqual(self.authority_report.resolved_by_id, self.admin.pk)
+        self.assertEqual(ModerationAuditLog.objects.count(), 0)
+        self.assertEqual(Notification.objects.count(), 0)
