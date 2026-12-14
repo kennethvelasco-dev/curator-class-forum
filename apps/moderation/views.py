@@ -13,6 +13,7 @@ from apps.moderation.audit import audit_log_queryset, build_audit_display_rows
 from apps.discussions.models import Reply, Thread
 from apps.moderation.forms import (
     AbuseOfAuthorityReportForm,
+    AuthorityReportResolveForm,
     AuthorshipViewForm,
     ContentReportForm,
     ModerationDecisionForm,
@@ -26,6 +27,7 @@ from apps.moderation.models import (
 from apps.moderation.services import (
     decide_content_report,
     record_authorship_view,
+    resolve_abuse_of_authority_report,
     submit_abuse_of_authority_report,
     submit_content_report,
 )
@@ -122,10 +124,14 @@ def report_reply(request, reply_id):
 def report_queue(request, server_id):
     server = get_object_or_404(Server, pk=server_id, is_active=True)
     is_platform_admin_user = is_platform_admin(request.user)
-    has_authority_report = AbuseOfAuthorityReport.objects.filter(server=server).exists()
-    # Platform admins can access any server's report queue
-    # Authority reports are only required for authorship reveal
-    is_admin = is_platform_admin_user
+    # D5: Admin investigation requires at least one open authority report.
+    has_open_authority_report = False
+    if is_platform_admin_user:
+        has_open_authority_report = AbuseOfAuthorityReport.objects.filter(
+            server=server, status="open"
+        ).exists()
+    # Platform admin without an open authority report may not access the queue.
+    is_admin = is_platform_admin_user and has_open_authority_report
     can_decide = can_view_server_member_list(request.user, server)
     if not request.user.is_active or not (
         can_view_server_member_list(request.user, server) or is_admin
@@ -162,7 +168,7 @@ def report_queue(request, server_id):
             }
         )
     admin_authority_reports = None
-    if is_platform_admin_user and has_authority_report:
+    if is_platform_admin_user and has_open_authority_report:
         admin_authority_reports = list(
             AbuseOfAuthorityReport.objects.filter(server=server)
             .order_by("created_at", "pk")
@@ -178,11 +184,11 @@ def report_queue(request, server_id):
         status=MembershipStatus.ACTIVE,
     ).exists()
     is_president_non_admin = is_active_president and not is_platform_admin_user
-    can_view_authorship = (is_platform_admin_user and has_authority_report) or is_president_non_admin
+    can_view_authorship = (is_platform_admin_user and has_open_authority_report) or is_president_non_admin
     # Audit log visibility must match audit_log endpoint:
     # - Platform admin: only when authority report exists for that server
     # - Non-admin active President: always allowed
-    can_view_audit_log = (is_platform_admin_user and has_authority_report) or is_president_non_admin
+    can_view_audit_log = (is_platform_admin_user and has_open_authority_report) or is_president_non_admin
     return render(
         request,
         "moderation/report_queue.html",
@@ -219,7 +225,7 @@ def audit_log(request, server_id):
             raise PermissionDenied
 
         if admin:
-            if not AbuseOfAuthorityReport.objects.filter(server=server).exists():
+            if not AbuseOfAuthorityReport.objects.filter(server=server, status="open").exists():
                 raise PermissionDenied
         else:
             membership_qs = Membership.objects
@@ -269,7 +275,9 @@ def admin_audit_log(request):
     """
     action = (request.GET.get("action") or "").strip()
     reported_server_ids = list(
-        AbuseOfAuthorityReport.objects.values_list("server_id", flat=True).distinct()
+        AbuseOfAuthorityReport.objects.filter(status="open")
+        .values_list("server_id", flat=True)
+        .distinct()
     )
     queryset = audit_log_queryset(
         server=None,
@@ -438,7 +446,7 @@ def view_authorship(request, report_id):
         status=MembershipStatus.ACTIVE,
     ).exists()
     if admin:
-        authority_reports = AbuseOfAuthorityReport.objects.filter(server=server)
+        authority_reports = AbuseOfAuthorityReport.objects.filter(server=server, status="open")
         if not authority_reports.exists():
             raise PermissionDenied
     elif not president:
@@ -489,3 +497,77 @@ def view_authorship(request, report_id):
             "view_recorded": False,
         },
     )
+@never_cache
+@admin_required
+@require_http_methods(["GET"])
+def authority_report_dashboard(request):
+    reports = AbuseOfAuthorityReport.objects.select_related("server").order_by("-created_at", "-pk")
+    page = Paginator(reports, 20).get_page(request.GET.get("page"))
+    return render(request, "moderation/authority_report_dashboard.html", {"page": page})
+
+
+@never_cache
+@admin_required
+@require_http_methods(["GET", "POST"])
+def authority_report_detail(request, report_id):
+    report = get_object_or_404(AbuseOfAuthorityReport.objects.select_related("server"), pk=report_id)
+    if request.method == "POST":
+        if report.status == "resolved":
+            messages.error(request, "Already resolved.")
+            return redirect("moderation:authority_report_detail", report_id=report.pk)
+        form = AuthorityReportResolveForm(request.POST)
+        if form.is_valid():
+            try:
+                resolve_abuse_of_authority_report(report_id=report.pk, admin=request.user, note=form.cleaned_data["resolution_note"])
+            except ValidationError as exc:
+                form.add_error(None, exc.messages)
+            else:
+                messages.success(request, "Resolved.")
+                return redirect("moderation:authority_report_detail", report_id=report.pk)
+    else:
+        form = AuthorityReportResolveForm()
+    return render(request, "moderation/authority_report_detail.html", {"report": report, "form": form})
+
+
+@never_cache
+@admin_required
+@require_http_methods(["GET"])
+def admin_server_channels(request, server_id):
+    server = get_object_or_404(Server, pk=server_id, is_active=True)
+    from apps.moderation.permissions import admin_may_inspect_server
+    if not admin_may_inspect_server(request.user, server):
+        raise PermissionDenied
+    from apps.channels.models import Channel
+    channels = Channel.objects.filter(server=server).order_by("pk")
+    page = Paginator(channels, 20).get_page(request.GET.get("page"))
+    return render(request, "moderation/admin_server_channels.html", {"server": server, "page": page})
+
+
+@never_cache
+@admin_required
+@require_http_methods(["GET"])
+def admin_channel_threads(request, server_id, channel_id):
+    server = get_object_or_404(Server, pk=server_id, is_active=True)
+    from apps.moderation.permissions import admin_may_inspect_server
+    if not admin_may_inspect_server(request.user, server):
+        raise PermissionDenied
+    from apps.channels.models import Channel
+    channel = get_object_or_404(Channel, pk=channel_id, server=server)
+    from apps.discussions.models import Thread
+    threads = Thread.objects.filter(channel=channel).order_by("-created_at", "-pk")
+    page = Paginator(threads, 20).get_page(request.GET.get("page"))
+    return render(request, "moderation/admin_channel_threads.html", {"server": server, "channel": channel, "page": page})
+
+
+@never_cache
+@admin_required
+@require_http_methods(["GET"])
+def admin_thread_detail(request, thread_id):
+    thread = get_object_or_404(Thread.objects.select_related("channel__server"), pk=thread_id)
+    server = thread.channel.server
+    from apps.moderation.permissions import admin_may_inspect_server
+    if not admin_may_inspect_server(request.user, server):
+        raise PermissionDenied
+    from apps.discussions.models import Reply
+    replies = Reply.objects.filter(thread=thread).order_by("created_at", "pk")
+    return render(request, "moderation/admin_thread_detail.html", {"thread": thread, "replies": replies})

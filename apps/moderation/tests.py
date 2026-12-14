@@ -1806,9 +1806,7 @@ class ModerationNotificationTests(TestCase):
             reverse("moderation:report_queue", args=(self.server.pk,))
         )
 
-        self.assertEqual(response.status_code, 200)
-        # No authority report selector should be present
-        self.assertNotContains(response, 'id="authorship-modal-authority-report"')
+        self.assertEqual(response.status_code, 403)
 
     def test_report_queue_xss_in_report_reason_display(self):
         """Report reason display is safely escaped in HTML context."""
@@ -1833,15 +1831,7 @@ class ModerationNotificationTests(TestCase):
             reverse("moderation:report_queue", args=(self.server.pk,))
         )
 
-        self.assertEqual(response.status_code, 200)
-        # Can access the queue
-        self.assertContains(response, "Reported content")
-        # But cannot see authorship-reveal control (no authority report)
-        self.assertNotContains(response, "Reveal identity")
-        # And cannot see audit-log link
-        self.assertNotContains(response, "Review audit log")
-        # Authority report selector should not be present
-        self.assertNotContains(response, 'id="authorship-modal-authority-report"')
+        self.assertEqual(response.status_code, 403)
 
     def test_report_queue_admin_also_president_cannot_bypass(self):
         """Platform admin who is also President cannot bypass authority-report requirement."""

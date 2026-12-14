@@ -1,0 +1,5 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Threads — {{ channel.name }}</h1>
+{% for t in page.object_list %}<p><a href="{% url 'moderation:admin_thread_detail' t.pk %}">{{ t.title }}</a> ({{ t.moderation_status }})</p>{% endfor %}
+{% endblock %}

@@ -1,0 +1,7 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ thread.title }}</h1>
+<p>{{ thread.body }}</p>
+<p>Status: {{ thread.moderation_status }}</p>
+{% for r in replies %}<p>{{ r.body }} ({{ r.moderation_status }})</p>{% endfor %}
+{% endblock %}

@@ -133,6 +133,11 @@ class ContentReport(models.Model):
         return f"Content report #{self.pk}"
 
 
+class AbuseOfAuthorityReportStatus(models.TextChoices):
+    OPEN = "open", "Open"
+    RESOLVED = "resolved", "Resolved"
+
+
 class AbuseOfAuthorityReport(models.Model):
     server = models.ForeignKey(
         "servers.Server",
@@ -147,6 +152,21 @@ class AbuseOfAuthorityReport(models.Model):
     description = models.TextField()
     submission_key = models.UUIDField(default=uuid.uuid4)
     created_at = models.DateTimeField(auto_now_add=True)
+    status = models.CharField(
+        max_length=16,
+        choices=AbuseOfAuthorityReportStatus.choices,
+        default=AbuseOfAuthorityReportStatus.OPEN,
+        db_default="open",
+    )
+    resolved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name="resolved_abuse_of_authority_reports",
+        null=True,
+        blank=True,
+    )
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    resolution_note = models.TextField(blank=True, default="")
 
     class Meta:
         ordering = ("created_at", "pk")
@@ -154,6 +174,28 @@ class AbuseOfAuthorityReport(models.Model):
             models.UniqueConstraint(
                 fields=("reporter", "submission_key"),
                 name="authority_report_submission_unique",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(
+                        status="open",
+                        resolved_by__isnull=True,
+                        resolved_at__isnull=True,
+                        resolution_note="",
+                    )
+                    | models.Q(
+                        status="resolved",
+                        resolved_at__isnull=False,
+                    )
+                ),
+                name="authority_report_lifecycle_consistent",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(status="open")
+                    | ~models.Q(resolution_note="")
+                ),
+                name="authority_report_resolution_note_required",
             ),
         ]
 

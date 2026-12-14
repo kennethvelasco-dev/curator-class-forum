@@ -499,6 +499,44 @@ def decide_content_report(*, report_id, actor, outcome, reason):
     return report
 
 
+def resolve_abuse_of_authority_report(*, report_id, admin, note):
+    report_record = AbuseOfAuthorityReport.objects.only("pk", "server_id").get(pk=report_id)
+    db_alias = report_record._state.db
+    note = (note or "").strip()
+    if not note or len(note) > 2000:
+        raise ValidationError("A valid resolution note is required.")
+    from apps.accounts.models import User
+
+    is_admin = User.objects.using(db_alias).filter(
+        pk=admin.pk, is_active=True, is_staff=True
+    ).exists()
+    # platform admin check via helper
+    from apps.accounts.decorators import is_platform_admin
+
+    if not (admin.is_active and is_platform_admin(admin)):
+        raise PermissionDenied
+
+    with transaction.atomic(using=db_alias):
+        report = (
+            AbuseOfAuthorityReport.objects.using(db_alias)
+            .select_for_update()
+            .get(pk=report_id)
+        )
+        if report.status == "resolved":
+            if report.resolution_note == note:
+                return report
+            raise ValidationError("This report has already been resolved.")
+        report.status = "resolved"
+        report.resolved_by_id = admin.pk
+        report.resolved_at = timezone.now()
+        report.resolution_note = note
+        report.save(
+            using=db_alias,
+            update_fields=("status", "resolved_by", "resolved_at", "resolution_note"),
+        )
+    return report
+
+
 def record_authorship_view(
     *,
     report_id,
@@ -558,6 +596,7 @@ def record_authorship_view(
             ).filter(
                 pk=authority_report_id,
                 server_id=server.pk,
+                status="open",
             ).first()
             if authority_report is None:
                 raise PermissionDenied
