@@ -278,23 +278,28 @@ def admin_audit_log(request):
     """
     action = (request.GET.get("action") or "").strip()
     with transaction.atomic():
-        reported_server_ids = list(
+        initial_server_ids = list(
             AbuseOfAuthorityReport.objects.filter(status="open")
             .values_list("server_id", flat=True)
             .distinct()
         )
-        # Lock the reported Server rows so a concurrent resolution cannot
-        # commit (and revoke eligibility) between the eligibility snapshot and
-        # the queryset evaluation below. Re-read the open-report set after
-        # locking so a report resolved in that window excludes its server.
-        if reported_server_ids:
-            list(
+        # Lock those Server rows in PK order so a concurrent resolution
+        # cannot commit between the eligibility snapshot and the
+        # re-read below. Materialize the locked IDs.
+        if initial_server_ids:
+            locked_server_ids = list(
                 Server.objects.select_for_update()
-                .filter(pk__in=reported_server_ids)
+                .filter(pk__in=initial_server_ids)
                 .order_by("pk")
+                .values_list("pk", flat=True)
             )
+        else:
+            locked_server_ids = []
+        # Re-read open reports restricted to the locked server IDs.
         reported_server_ids = list(
-            AbuseOfAuthorityReport.objects.filter(status="open")
+            AbuseOfAuthorityReport.objects.filter(
+                status="open", server_id__in=locked_server_ids
+            )
             .values_list("server_id", flat=True)
             .distinct()
         )

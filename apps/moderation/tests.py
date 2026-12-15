@@ -41,6 +41,7 @@ from apps.moderation.services import (
     submit_abuse_of_authority_report,
     submit_content_report,
 )
+from apps.moderation.audit import audit_log_queryset
 from apps.notifications.models import Notification, NotificationKind
 from apps.servers.models import (
     Membership,
@@ -136,10 +137,24 @@ class _BlockingSliceManager:
         self._entered = entered
         self._release = release
 
+    def _wrap_qs(self, qs):
+        return _BlockingSliceQuerySet(qs, self._entered, self._release)
+
+    def get_queryset(self):
+        return self._wrap_qs(self._manager.get_queryset())
+
     def filter(self, *args, **kwargs):
-        return _BlockingSliceQuerySet(
-            self._manager.filter(*args, **kwargs), self._entered, self._release
-        )
+        return self._wrap_qs(self._manager.filter(*args, **kwargs))
+
+    def select_related(self, *args, **kwargs):
+        return self._wrap_qs(self._manager.select_related(*args, **kwargs))
+
+    def order_by(self, *args, **kwargs):
+        return self._wrap_qs(self._manager.order_by(*args, **kwargs))
+
+    def __getattr__(self, name):
+        # Delegate other attributes to the wrapped manager
+        return getattr(self._manager, name)
 
 
 class _SubstituteThreadManager:
@@ -3243,6 +3258,83 @@ class AuthorityReportResolutionConcurrencyTests(TransactionTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertIn(b"Reported thread", response.content)
         self.assertEqual(report.status, "resolved")
+
+    def test_admin_audit_log_locks_server_before_eligibility(self):
+        """A server whose first open report appears after the initial
+        snapshot cannot enter the audit feed without its Server row lock.
+
+        The audit feed must only include servers whose Server rows were
+        locked during the initial snapshot phase.
+        """
+        # Create a second server without an open report initially.
+        other_server = Server.objects.create(
+            name="Other Server", slug="other-server", created_by=self.student
+        )
+        Membership.objects.create(
+            user=self.student,
+            server=other_server,
+            role=MembershipRole.PRESIDENT,
+            status=MembershipStatus.ACTIVE,
+        )
+
+        entered = Event()
+        release = Event()
+
+        def create_new_report():
+            connections.close_all()
+            try:
+                # Wait for the audit view to lock the initial server
+                entered.wait(timeout=30)
+                # Now create an open report on the other server
+                with transaction.atomic():
+                    AbuseOfAuthorityReport.objects.create(
+                        server=other_server,
+                        reporter=self.student,
+                        description="New open report after initial snapshot.",
+                        submission_key=uuid4(),
+                    )
+                # The report exists but its server was not locked by the audit view
+            finally:
+                connections.close_all()
+
+        def call_audit_view():
+            connections.close_all()
+            try:
+                request = RequestFactory().get(
+                    reverse("moderation:admin_audit_log")
+                )
+                request.user = User.objects.get(pk=self.admin.pk)
+                from apps.moderation.views import admin_audit_log
+                return admin_audit_log(request)
+            finally:
+                connections.close_all()
+
+        # Patch AbuseOfAuthorityReport.objects.filter to pause between
+        # the server lock and the re-read of open reports.
+        original_filter = AbuseOfAuthorityReport.objects.filter
+
+        def blocking_filter(*args, **kwargs):
+            qs = original_filter(*args, **kwargs)
+            # Check if this is the re-read call (with server_id__in)
+            if "server_id__in" in kwargs:
+                entered.set()
+                release.wait(timeout=30)
+            return qs
+
+        with mock.patch.object(AbuseOfAuthorityReport.objects, "filter", blocking_filter):
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                report_future = executor.submit(create_new_report)
+                view_future = executor.submit(call_audit_view)
+                # Wait for the audit view to lock server and reach the re-read
+                self.assertTrue(entered.wait(timeout=30))
+                release.set()
+                response = view_future.result(timeout=60)
+                report_future.result(timeout=60)
+
+        # The response must not include the other server's events
+        self.assertEqual(response.status_code, 200)
+        content = response.content.decode()
+        self.assertNotIn("New open report", content)
 
 
 class InvestigationAccessBoundaryTests(TestCase):
