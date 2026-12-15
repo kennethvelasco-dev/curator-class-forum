@@ -614,6 +614,7 @@ def admin_channel_threads(request, server_id, channel_id):
 @require_http_methods(["GET"])
 def admin_thread_detail(request, thread_id):
     from apps.moderation.permissions import admin_may_inspect_server
+    from apps.discussions.anonymity.service import resolve_identities
 
     thread_ref = get_object_or_404(
         Thread.objects.values("channel__server_id"), pk=thread_id
@@ -634,4 +635,14 @@ def admin_thread_detail(request, thread_id):
         from apps.discussions.models import Reply
 
         replies = list(Reply.objects.filter(thread=thread).order_by("created_at", "pk"))
-    return render(request, "moderation/admin_thread_detail.html", {"thread": thread, "replies": replies})
+        identities = resolve_identities(thread, [thread, *replies])
+    return render(
+        request,
+        "moderation/admin_thread_detail.html",
+        {
+            "thread": thread,
+            "replies": replies,
+            "thread_identity": identities[0],
+            "reply_items": list(zip(replies, identities[1:])),
+        },
+    )

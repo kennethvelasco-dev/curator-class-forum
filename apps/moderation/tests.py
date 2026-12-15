@@ -3277,8 +3277,27 @@ class AuthorityReportResolutionConcurrencyTests(TransactionTestCase):
             status=MembershipStatus.ACTIVE,
         )
 
+        # Create an audit event for the initially eligible server (self.server).
+        initial_event = ModerationAuditLog.objects.create(
+            server=self.server,
+            actor=self.admin,
+            action=AuditAction.SERVER_DELETED,
+            reason="Initial server audit event.",
+            event_key=f"server-deleted:{self.server.pk}",
+        )
+        # Create an audit event for the other server (will be created later
+        # but we set it up now so it exists when the report is created).
+        other_event = ModerationAuditLog.objects.create(
+            server=other_server,
+            actor=self.admin,
+            action=AuditAction.SERVER_DELETED,
+            reason="Other server audit event - unique marker XYZ789.",
+            event_key=f"server-deleted:{other_server.pk}",
+        )
+
         entered = Event()
         release = Event()
+        report_created = Event()
 
         def create_new_report():
             connections.close_all()
@@ -3293,7 +3312,10 @@ class AuthorityReportResolutionConcurrencyTests(TransactionTestCase):
                         description="New open report after initial snapshot.",
                         submission_key=uuid4(),
                     )
-                # The report exists but its server was not locked by the audit view
+                # Signal that the report has been created and committed
+                report_created.set()
+                # Wait for the main thread to release the audit view
+                release.wait(timeout=30)
             finally:
                 connections.close_all()
 
@@ -3318,6 +3340,8 @@ class AuthorityReportResolutionConcurrencyTests(TransactionTestCase):
             # Check if this is the re-read call (with server_id__in)
             if "server_id__in" in kwargs:
                 entered.set()
+                # Wait for the concurrent report to be created and committed
+                self.assertTrue(report_created.wait(timeout=30))
                 release.wait(timeout=30)
             return qs
 
@@ -3327,14 +3351,20 @@ class AuthorityReportResolutionConcurrencyTests(TransactionTestCase):
                 view_future = executor.submit(call_audit_view)
                 # Wait for the audit view to lock server and reach the re-read
                 self.assertTrue(entered.wait(timeout=30))
+                # Wait for the report creation to complete BEFORE releasing the view
+                self.assertTrue(report_created.wait(timeout=30))
+                report_future.result(timeout=60)
                 release.set()
                 response = view_future.result(timeout=60)
-                report_future.result(timeout=60)
 
         # The response must not include the other server's events
         self.assertEqual(response.status_code, 200)
         content = response.content.decode()
-        self.assertNotIn("New open report", content)
+        # The initially eligible server's event must be present (positive control)
+        self.assertIn("Initial server audit event", content)
+        # The other server's event must be absent (its server was not locked)
+        self.assertNotIn("Other server audit event", content)
+        self.assertNotIn("XYZ789", content)
 
 
 class InvestigationAccessBoundaryTests(TestCase):
@@ -3571,3 +3601,235 @@ class InvestigationAccessBoundaryTests(TestCase):
         self.assertTrue(manager.select_related_called)
         self.assertEqual(response.status_code, 403)
         self.assertNotContains(response, "OtherThreadMarker", status_code=403)
+
+    def test_admin_thread_detail_anonymous_thread_author_shows_alias(self):
+        """Anonymous thread author renders with CSS-##### alias, not real identity."""
+        from apps.discussions.models import ThreadAlias
+
+        # Create an anonymous thread
+        anon_thread = Thread.objects.create(
+            channel=self.channel,
+            author=self.student,
+            title="Anonymous Thread",
+            body="Anonymous body",
+            is_anonymous=True,
+        )
+        ThreadAlias.objects.create(
+            thread=anon_thread,
+            user=self.student,
+            label="CSS-12345",
+        )
+        self._open_report(self.active_server, "Open report for anonymous thread test.")
+
+        response = self.client.get(
+            reverse("moderation:admin_thread_detail", kwargs={"thread_id": anon_thread.pk})
+        )
+        self.assertEqual(response.status_code, 200)
+        content = response.content.decode()
+        # Should show the alias, not the real name
+        self.assertIn("CSS-12345", content)
+        self.assertNotIn("Boundary Student", content)
+        self.assertNotIn("boundary-student@example.com", content)
+
+    def test_admin_thread_detail_anonymous_reply_author_shows_alias(self):
+        """Anonymous reply author renders with CSS-##### alias, not real identity."""
+        from apps.discussions.models import ThreadAlias, Reply
+
+        # Create a thread (can be named or anonymous, but reply is anonymous)
+        thread = Thread.objects.create(
+            channel=self.channel,
+            author=self.student,
+            title="Thread with anon reply",
+            body="Body",
+            is_anonymous=False,
+        )
+        # Create another user for the anonymous reply
+        anon_author = User.objects.create_user(
+            email="anon-reply-author@example.com",
+            password="SecurePassword123!",
+            full_name="Anon Reply Author",
+            is_email_verified=True,
+        )
+        Membership.objects.create(
+            user=anon_author,
+            server=self.active_server,
+            role=MembershipRole.STUDENT,
+            status=MembershipStatus.ACTIVE,
+        )
+        # Add subject membership for the channel
+        from apps.servers.models import MembershipSubject
+        MembershipSubject.objects.create(
+            membership=Membership.objects.get(user=anon_author, server=self.active_server),
+            subject_code="BOUND101",
+        )
+        reply = Reply.objects.create(
+            thread=thread,
+            author=anon_author,
+            body="Anonymous reply body",
+            is_anonymous=True,
+        )
+        ThreadAlias.objects.create(
+            thread=thread,
+            user=anon_author,
+            label="CSS-67890",
+        )
+        self._open_report(self.active_server, "Open report for anonymous reply test.")
+
+        response = self.client.get(
+            reverse("moderation:admin_thread_detail", kwargs={"thread_id": thread.pk})
+        )
+        self.assertEqual(response.status_code, 200)
+        content = response.content.decode()
+        # Should show the alias for the reply
+        self.assertIn("CSS-67890", content)
+        self.assertNotIn("Anon Reply Author", content)
+        self.assertNotIn("anon-reply-author@example.com", content)
+
+    def test_admin_thread_detail_named_identities_render_correctly(self):
+        """Named (non-anonymous) authors show real names with Author badge."""
+        # Create a named thread by a different user
+        named_author = User.objects.create_user(
+            email="named-author@example.com",
+            password="SecurePassword123!",
+            full_name="Named Author",
+            is_email_verified=True,
+        )
+        Membership.objects.create(
+            user=named_author,
+            server=self.active_server,
+            role=MembershipRole.STUDENT,
+            status=MembershipStatus.ACTIVE,
+        )
+        from apps.servers.models import MembershipSubject
+        MembershipSubject.objects.create(
+            membership=Membership.objects.get(user=named_author, server=self.active_server),
+            subject_code="BOUND101",
+        )
+        named_thread = Thread.objects.create(
+            channel=self.channel,
+            author=named_author,
+            title="Named Thread",
+            body="Named body",
+            is_anonymous=False,
+        )
+        self._open_report(self.active_server, "Open report for named identity test.")
+
+        response = self.client.get(
+            reverse("moderation:admin_thread_detail", kwargs={"thread_id": named_thread.pk})
+        )
+        self.assertEqual(response.status_code, 200)
+        content = response.content.decode()
+        # Should show the real name
+        self.assertIn("Named Author", content)
+        # Should show Author badge for thread author
+        self.assertIn("Author", content)
+        self.assertNotIn("CSS-", content)
+
+    # --- President / Platform Admin authorization combinations ---
+
+    def test_president_own_server_without_open_report(self):
+        """President can access their own server's investigation without open report."""
+        # self.student is President of self.active_server (setUp)
+        # No open report on self.active_server
+        self.client.force_login(self.student)
+        # President can access report_queue on own server without open report
+        response = self.client.get(
+            reverse("moderation:report_queue", kwargs={"server_id": self.active_server.pk})
+        )
+        self.assertEqual(response.status_code, 200)
+        # But President cannot access admin_audit_log (global feed) - requires admin
+        response = self.client.get(reverse("moderation:admin_audit_log"))
+        self.assertEqual(response.status_code, 403)
+
+    def test_president_other_server_without_open_report(self):
+        """President cannot access another server's investigation without open report."""
+        # self.student is President of self.other_server too (setUp)
+        # No open report on self.other_server
+        self.client.force_login(self.student)
+        response = self.client.get(
+            reverse("moderation:report_queue", kwargs={"server_id": self.other_server.pk})
+        )
+        # President of other_server can access their own report_queue
+        self.assertEqual(response.status_code, 200)
+        # But President cannot access admin investigation routes on other_server
+        response = self.client.get(
+            reverse("moderation:admin_server_channels", kwargs={"server_id": self.other_server.pk})
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_president_other_server_with_open_report(self):
+        """President cannot access another server's admin investigation even with open report."""
+        # Create open report on other_server
+        self._open_report(self.other_server, "Open report on other server.")
+        self.client.force_login(self.student)
+        # President of other_server accessing admin investigation on other_server
+        # with open report - should still be denied because President is not Admin
+        response = self.client.get(
+            reverse("moderation:admin_server_channels", kwargs={"server_id": self.other_server.pk})
+        )
+        self.assertEqual(response.status_code, 403)
+        response = self.client.get(
+            reverse("moderation:admin_thread_detail", kwargs={"thread_id": self.other_thread.pk})
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_platform_admin_not_president_no_open_report(self):
+        """Platform Admin (not President) denied without open report."""
+        # self.admin is Platform Admin but not President of active_server
+        # No open report
+        response = self.client.get(
+            reverse("moderation:admin_server_channels", kwargs={"server_id": self.active_server.pk})
+        )
+        self.assertEqual(response.status_code, 403)
+        response = self.client.get(
+            reverse("moderation:admin_thread_detail", kwargs={"thread_id": self.thread.pk})
+        )
+        self.assertEqual(response.status_code, 403)
+
+    def test_platform_admin_not_president_with_open_report(self):
+        """Platform Admin (not President) allowed with open report."""
+        self._open_report(self.active_server, "Open report.")
+        response = self.client.get(
+            reverse("moderation:admin_server_channels", kwargs={"server_id": self.active_server.pk})
+        )
+        self.assertEqual(response.status_code, 200)
+        response = self.client.get(
+            reverse("moderation:admin_thread_detail", kwargs={"thread_id": self.thread.pk})
+        )
+        self.assertEqual(response.status_code, 200)
+
+    def test_dual_role_president_and_platform_admin(self):
+        """User with both President and Platform Admin roles."""
+        # Create a new server for this test to avoid unique President constraint
+        dual_server = Server.objects.create(
+            name="Dual Server", slug="dual-server", created_by=self.student
+        )
+        # Make self.admin both President and Platform Admin of dual_server
+        Membership.objects.create(
+            user=self.admin,
+            server=dual_server,
+            role=MembershipRole.PRESIDENT,
+            status=MembershipStatus.ACTIVE,
+        )
+        self.client.force_login(self.admin)
+        # Case 1: Access own server (dual_server) without open report - should work via President path
+        response = self.client.get(
+            reverse("moderation:report_queue", kwargs={"server_id": dual_server.pk})
+        )
+        self.assertEqual(response.status_code, 200)
+        # Case 2: Access own server admin investigation without open report - denied (Admin needs report)
+        response = self.client.get(
+            reverse("moderation:admin_server_channels", kwargs={"server_id": dual_server.pk})
+        )
+        self.assertEqual(response.status_code, 403)
+        # Case 3: Access other_server (where admin is not President) without open report - denied
+        response = self.client.get(
+            reverse("moderation:admin_server_channels", kwargs={"server_id": self.other_server.pk})
+        )
+        self.assertEqual(response.status_code, 403)
+        # Case 4: Access other_server with open report - allowed via Admin path
+        self._open_report(self.other_server, "Open report on other server.")
+        response = self.client.get(
+            reverse("moderation:admin_server_channels", kwargs={"server_id": self.other_server.pk})
+        )
+        self.assertEqual(response.status_code, 200)
