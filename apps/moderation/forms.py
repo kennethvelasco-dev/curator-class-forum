@@ -85,8 +85,8 @@ class AuthorityReportResolveForm(forms.Form):
         if len(note) > 2000:
             raise forms.ValidationError("The resolution note cannot exceed 2,000 characters.")
         return note
-        max_length=2000,
-        strip=True,
+
+
 class AuthorshipViewForm(forms.Form):
     submission_key = forms.UUIDField(
         initial=uuid.uuid4,
