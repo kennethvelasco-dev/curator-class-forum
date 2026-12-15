@@ -44,4 +44,29 @@ urlpatterns = [
         views.view_authorship,
         name="view_authorship",
     ),
+    path(
+        "admin/authority-reports/",
+        views.authority_report_dashboard,
+        name="authority_report_dashboard",
+    ),
+    path(
+        "admin/authority-reports/<int:report_id>/",
+        views.authority_report_detail,
+        name="authority_report_detail",
+    ),
+    path(
+        "admin/servers/<int:server_id>/channels/",
+        views.admin_server_channels,
+        name="admin_server_channels",
+    ),
+    path(
+        "admin/servers/<int:server_id>/channels/<int:channel_id>/threads/",
+        views.admin_channel_threads,
+        name="admin_channel_threads",
+    ),
+    path(
+        "admin/threads/<int:thread_id>/",
+        views.admin_thread_detail,
+        name="admin_thread_detail",
+    ),
 ]

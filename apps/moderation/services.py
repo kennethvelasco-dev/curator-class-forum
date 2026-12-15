@@ -499,6 +499,50 @@ def decide_content_report(*, report_id, actor, outcome, reason):
     return report
 
 
+def resolve_abuse_of_authority_report(*, report_id, admin, note):
+    report_record = AbuseOfAuthorityReport.objects.only("pk", "server_id").get(pk=report_id)
+    db_alias = report_record._state.db
+    note = (note or "").strip()
+    if not note or len(note) > 2000:
+        raise ValidationError("A valid resolution note is required.")
+    from apps.accounts.models import User
+
+    # Base authorization on fresh persisted platform-admin state, not a stale
+    # in-memory `admin` object. The database result controls the decision.
+    is_admin = User.objects.using(db_alias).filter(
+        pk=admin.pk, is_active=True, is_staff=True
+    ).exists()
+    if not is_admin:
+        raise PermissionDenied
+
+    with transaction.atomic(using=db_alias):
+        # Lock the Server row before the authority-report row, matching the
+        # lock ordering in record_authorship_view. Investigation views hold
+        # the Server lock while checking open-report eligibility and fetching
+        # protected content, so resolution cannot commit in between.
+        Server.objects.using(db_alias).select_for_update().get(
+            pk=report_record.server_id
+        )
+        report = (
+            AbuseOfAuthorityReport.objects.using(db_alias)
+            .select_for_update()
+            .get(pk=report_id)
+        )
+        if report.status == "resolved":
+            if report.resolution_note == note:
+                return report
+            raise ValidationError("This report has already been resolved.")
+        report.status = "resolved"
+        report.resolved_by_id = admin.pk
+        report.resolved_at = timezone.now()
+        report.resolution_note = note
+        report.save(
+            using=db_alias,
+            update_fields=("status", "resolved_by", "resolved_at", "resolution_note"),
+        )
+    return report
+
+
 def record_authorship_view(
     *,
     report_id,
@@ -555,9 +599,10 @@ def record_authorship_view(
                 raise PermissionDenied
             authority_report = AbuseOfAuthorityReport.objects.using(
                 db_alias
-            ).filter(
+            ).select_for_update().filter(
                 pk=authority_report_id,
                 server_id=server.pk,
+                status="open",
             ).first()
             if authority_report is None:
                 raise PermissionDenied

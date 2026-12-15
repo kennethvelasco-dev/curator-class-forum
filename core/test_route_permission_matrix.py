@@ -8,11 +8,17 @@ statuses; they do not pretend to exhaust every route/actor combination.
 
 from __future__ import annotations
 
+from uuid import uuid4
+
 from django.contrib.auth import get_user_model
 from django.test import Client, TestCase
 from django.urls import URLPattern, URLResolver, get_resolver, reverse
 
 from apps.discussions.anonymity.factories import make_channel, make_user
+from apps.moderation.services import (
+    resolve_abuse_of_authority_report,
+    submit_abuse_of_authority_report,
+)
 from apps.servers.models import Membership, MembershipRole
 
 
@@ -52,6 +58,11 @@ ADMIN_ROUTES = frozenset(
         "servers:server_request_cor",
         "servers:admin_delete_server",
         "moderation:admin_audit_log",
+        "moderation:authority_report_dashboard",
+        "moderation:authority_report_detail",
+        "moderation:admin_server_channels",
+        "moderation:admin_channel_threads",
+        "moderation:admin_thread_detail",
     }
 )
 
@@ -136,6 +147,10 @@ ROUTE_REVERSE_KWARGS = {
     "moderation:decide_report": {"report_id": 1},
     "moderation:report_abuse_of_authority": {"server_id": 1},
     "moderation:view_authorship": {"report_id": 1},
+    "moderation:authority_report_detail": {"report_id": 1},
+    "moderation:admin_server_channels": {"server_id": 1},
+    "moderation:admin_channel_threads": {"server_id": 1, "channel_id": 1},
+    "moderation:admin_thread_detail": {"thread_id": 1},
     "notifications:open": {"notification_id": 1},
     "notifications:mark_read": {"notification_id": 1},
 }
@@ -218,6 +233,7 @@ class RoutePermissionMatrixTests(TestCase):
             role=MembershipRole.PRESIDENT
         )
         other_channel = make_channel(members=[cls.other_president])
+        cls.other_channel = other_channel
         cls.other_server = other_channel.server
         Membership.objects.filter(
             user=cls.other_president, server=cls.other_server
@@ -294,3 +310,107 @@ class RoutePermissionMatrixTests(TestCase):
             reverse("servers:admin_server_request_queue")
         )
         self.assertEqual(response.status_code, 405)
+
+    def test_investigation_routes_require_platform_admin(self):
+        """Ordinary authenticated users cannot access investigation pages."""
+        routes = [
+            ("moderation:authority_report_dashboard", {}),
+            ("moderation:authority_report_detail", {"report_id": 1}),
+            ("moderation:admin_server_channels", {"server_id": self.server.pk}),
+            (
+                "moderation:admin_channel_threads",
+                {"server_id": self.server.pk, "channel_id": self.channel.pk},
+            ),
+            ("moderation:admin_thread_detail", {"thread_id": 1}),
+        ]
+        for route_name, kwargs in routes:
+            with self.subTest(route=route_name):
+                self.assertEqual(
+                    self._client(self.student).get(
+                        reverse(route_name, kwargs=kwargs)
+                    ).status_code,
+                    403,
+                )
+
+    def test_admin_investigation_requires_open_authority_report(self):
+        """Platform Admin cannot inspect a server with no open authority report."""
+        # No open report on self.server → admin denied on inspection routes.
+        self.assertEqual(
+            self._client(self.admin).get(
+                reverse("moderation:admin_server_channels", kwargs={"server_id": self.server.pk})
+            ).status_code,
+            403,
+        )
+        self.assertEqual(
+            self._client(self.admin).get(
+                reverse(
+                    "moderation:admin_channel_threads",
+                    kwargs={"server_id": self.server.pk, "channel_id": self.channel.pk},
+                )
+            ).status_code,
+            403,
+        )
+
+        # Create an open report → admin allowed.
+        report = submit_abuse_of_authority_report(
+            reporter=self.student,
+            server=self.server,
+            description="Open abuse report.",
+            submission_key=uuid4(),
+        )
+        self.assertEqual(
+            self._client(self.admin).get(
+                reverse("moderation:admin_server_channels", kwargs={"server_id": self.server.pk})
+            ).status_code,
+            200,
+        )
+
+        # Resolve the report → admin denied again.
+        resolve_abuse_of_authority_report(
+            report_id=report.pk,
+            admin=self.admin,
+            note="Resolved after review.",
+        )
+        self.assertEqual(
+            self._client(self.admin).get(
+                reverse("moderation:admin_server_channels", kwargs={"server_id": self.server.pk})
+            ).status_code,
+            403,
+        )
+
+    def test_admin_investigation_is_cross_server_isolated(self):
+        """Admin authorized for Server A cannot inspect Server B."""
+        # Open report on self.server only.
+        submit_abuse_of_authority_report(
+            reporter=self.student,
+            server=self.server,
+            description="Open abuse report on server A.",
+            submission_key=uuid4(),
+        )
+
+        # Admin can access server A routes.
+        self.assertEqual(
+            self._client(self.admin).get(
+                reverse("moderation:admin_server_channels", kwargs={"server_id": self.server.pk})
+            ).status_code,
+            200,
+        )
+
+        # Admin cannot access server B routes (no open report on server B).
+        self.assertEqual(
+            self._client(self.admin).get(
+                reverse("moderation:admin_server_channels", kwargs={"server_id": self.other_server.pk})
+            ).status_code,
+            403,
+        )
+
+        # Even with a known channel ID on server B, access is denied.
+        self.assertEqual(
+            self._client(self.admin).get(
+                reverse(
+                    "moderation:admin_channel_threads",
+                    kwargs={"server_id": self.other_server.pk, "channel_id": self.other_channel.pk},
+                )
+            ).status_code,
+            403,
+        )

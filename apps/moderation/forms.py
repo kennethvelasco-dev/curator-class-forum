@@ -70,6 +70,23 @@ class ModerationDecisionForm(forms.Form):
     )
 
 
+class AuthorityReportResolveForm(forms.Form):
+    resolution_note = forms.CharField(
+        max_length=2000,
+        strip=True,
+        widget=forms.Textarea(attrs={"rows": 5, "maxlength": 2000}),
+        error_messages={"required": "A resolution note is required."},
+    )
+
+    def clean_resolution_note(self):
+        note = (self.cleaned_data.get("resolution_note") or "").strip()
+        if not note:
+            raise forms.ValidationError("A non-empty resolution note is required.")
+        if len(note) > 2000:
+            raise forms.ValidationError("The resolution note cannot exceed 2,000 characters.")
+        return note
+
+
 class AuthorshipViewForm(forms.Form):
     submission_key = forms.UUIDField(
         initial=uuid.uuid4,
@@ -97,7 +114,7 @@ class AuthorshipViewForm(forms.Form):
     def __init__(self, *args, server, is_platform_admin, **kwargs):
         super().__init__(*args, **kwargs)
         self.fields["authority_report"].queryset = (
-            AbuseOfAuthorityReport.objects.filter(server=server)
+            AbuseOfAuthorityReport.objects.filter(server=server, status="open")
             .order_by("created_at", "pk")
         )
         self.fields["authority_report"].required = is_platform_admin
