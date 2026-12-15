@@ -277,18 +277,35 @@ def admin_audit_log(request):
     (FR-026 / UC-07 alignment).
     """
     action = (request.GET.get("action") or "").strip()
-    reported_server_ids = list(
-        AbuseOfAuthorityReport.objects.filter(status="open")
-        .values_list("server_id", flat=True)
-        .distinct()
-    )
-    queryset = audit_log_queryset(
-        server=None,
-        action=action or None,
-        admin_scoped=True,
-        reported_server_ids=reported_server_ids,
-    )
-    audit_page = Paginator(queryset, 50).get_page(request.GET.get("page"))
+    with transaction.atomic():
+        reported_server_ids = list(
+            AbuseOfAuthorityReport.objects.filter(status="open")
+            .values_list("server_id", flat=True)
+            .distinct()
+        )
+        # Lock the reported Server rows so a concurrent resolution cannot
+        # commit (and revoke eligibility) between the eligibility snapshot and
+        # the queryset evaluation below. Re-read the open-report set after
+        # locking so a report resolved in that window excludes its server.
+        if reported_server_ids:
+            list(
+                Server.objects.select_for_update()
+                .filter(pk__in=reported_server_ids)
+                .order_by("pk")
+            )
+        reported_server_ids = list(
+            AbuseOfAuthorityReport.objects.filter(status="open")
+            .values_list("server_id", flat=True)
+            .distinct()
+        )
+        queryset = audit_log_queryset(
+            server=None,
+            action=action or None,
+            admin_scoped=True,
+            reported_server_ids=reported_server_ids,
+        )
+        audit_page = Paginator(queryset, 50).get_page(request.GET.get("page"))
+        audit_page.object_list = list(audit_page.object_list)
     entries = build_audit_display_rows(
         audit_page.object_list,
         global_feed=True,
