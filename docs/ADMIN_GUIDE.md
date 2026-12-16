@@ -67,7 +67,7 @@ Students submit CoR-backed class server creation requests at `/servers/request/`
 
 ### Restrictions and cleanup behavior
 - **Mandatory rejection reason:** A non-empty `decision_reason` is required for both approve and reject decisions. The form validates this server-side.
-- **CoR cleanup after decision:** The `cor_cleanup_status` lifecycle tracks CoR file deletion after a decision. When a decision is recorded, cleanup should be marked `pending` and the CoR file deleted immediately after the decision via `apps.servers.services.cor_cleanup.attempt_cor_cleanup()` (invoked with `transaction.on_commit`). No approval/rejection decision handlers are currently wired in the views; the cleanup service exists but decision hooks are not yet implemented. Retry pending cleanup with `python manage.py cleanup_pending_cor_files`.
+- **CoR cleanup after decision:** The `cor_cleanup_status` lifecycle tracks CoR file deletion after a decision. When a decision is recorded, cleanup is marked `pending` and the CoR file is scheduled for deletion via `apps.servers.services.cor_cleanup.attempt_cor_cleanup()` (invoked with `transaction.on_commit` after the decision transaction commits). Retry pending cleanup with `python manage.py cleanup_pending_cor_files`.
 - **Decided requests are immutable:** Model saves reject changing a decided request's status or CoR key. `QuerySet.update()`, bulk operations, raw SQL, and shell mutation bypass this guard and are unsupported for decided-key changes.
 - **One pending request per requester:** A database constraint enforces at most one pending `ServerRequest` per requester.
 

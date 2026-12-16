@@ -302,9 +302,8 @@ before storage can leave a reservation without a storage call.
 Model saves reject replacing or clearing a decided request's CoR key. Direct
 `QuerySet.update()`, bulk operations, raw SQL, and shell mutation bypass this
 guard and are unsupported for decided-key changes.
-Decision handlers should mark cleanup pending with the final decision in their
-existing database transaction and invoke the service with `transaction.on_commit`;
-no decision handlers are implemented yet.
+Decision handlers mark cleanup pending with the final decision in their
+existing database transaction and invoke the service with `transaction.on_commit`.
 
 Retry pending cleanup manually with:
 
