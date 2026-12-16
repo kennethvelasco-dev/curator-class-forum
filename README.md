@@ -73,14 +73,38 @@ configured test database, so its PostgreSQL role must have `CREATEDB`.
   announcements in the viewer's accessible subject channels
 - `/notifications/` — recipient-scoped in-app notification inbox for verified
   users; read-state changes use POST requests
-- `/servers/`, `/channels/`, `/discussions/`, `/announcements/`, and
-  `/moderation/` — mounted app namespaces with partially implemented
-  workflows
+- `/servers/` — server namespace: request, join request, member list, role
+  change, presidency transfer, server switch
+- `/channels/` — channel namespace: calendar, rules, subject channels,
+  thread creation
+- `/discussions/` — discussion namespace: thread detail, thread and reply editing
+- `/announcements/` — announcement namespace: feed, per-channel announcements,
+  create and edit
+- `/moderation/` — moderation namespace: content reports, abuse-of-authority
+  reports, audit logs, report decisions, authorship viewing
+- `/notifications/` — notification namespace: inbox, summary, mark read, open
 - `/admin/` — Django administration
 
-The server-request route is available to verified users. Other server
-workflows, channel, discussion, announcement, and moderation workflows are
-still under development.
+Implemented workflows:
+- Account registration, email verification, login, logout, dashboard
+- CoR-backed server creation requests (verified students) and Admin review/decision
+- CoR-backed join requests (verified students) and President review/decision
+- Server membership (Student/Officer/President), member list, role change,
+  presidency transfer, active server switching
+- Channels (Announcements, Calendar, Rules, Subject), thread creation and replies,
+  anonymous posting
+- Announcements with tags, calendar-eligible events, editing
+- Moderation: content reports, abuse-of-authority reports, audit log, decisions,
+  authorship viewing
+- Notifications: inbox, summary, mark read, open
+- CoR private storage and cleanup (filesystem and Supabase S3 backends)
+
+Not yet implemented:
+- Password reset, two-factor authentication, social login
+- Calendar event editing or scheduling (calendar is read-only, announcement-driven)
+- Server browsing/discovery for servers you are not a member of
+- Public channels
+- Global President/Officer role (roles are server-scoped only)
 
 ## Migration rollback note
 
@@ -278,9 +302,8 @@ before storage can leave a reservation without a storage call.
 Model saves reject replacing or clearing a decided request's CoR key. Direct
 `QuerySet.update()`, bulk operations, raw SQL, and shell mutation bypass this
 guard and are unsupported for decided-key changes.
-Decision handlers should mark cleanup pending with the final decision in their
-existing database transaction and invoke the service with `transaction.on_commit`;
-no decision handlers are implemented yet.
+Decision handlers mark cleanup pending with the final decision in their
+existing database transaction and invoke the service with `transaction.on_commit`.
 
 Retry pending cleanup manually with:
 
@@ -330,10 +353,37 @@ server membership, not stored as a global User role.
 - `templates/` — shared and app templates
 - `static/` — CSS, JavaScript, and images
 
+## Documentation
+
+| Document | Description |
+|---|---|
+| [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) | Technical deployment guide for Render + Supabase: environment variables, database, SMTP, static files, deployment procedure, verification. |
+| [`docs/ADMIN_GUIDE.md`](docs/ADMIN_GUIDE.md) | Platform administrator manual: admin access, server request approvals, account deactivation/restoration, audit log inspection. |
+| [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) | Student and class officer guide: registration with CoR, channel navigation, anonymous posting, announcement tags, calendar, troubleshooting. |
+| [`docs/production-deployment-runbook.md`](docs/production-deployment-runbook.md) | Issue #50 operational runbook: existing-service audit, CoR storage audit, migrations, email on Free Render, backups, smoke-test acceptance gate. |
+| [`docs/production-smoke-test-record.md`](docs/production-smoke-test-record.md) | Issue #50 smoke-test evidence template for post-deploy verification. |
+| [`docs/cor-storage-operations.md`](docs/cor-storage-operations.md) | CoR storage contract, backend configuration, private bucket requirements, legacy-reference audit. |
+| [`docs/database-schema.md`](docs/database-schema.md) | Implemented and planned database entities and cardinality. |
+| [`docs/issue-54-audit-report.md`](docs/issue-54-audit-report.md) | Issue #54 production CoR storage security and deletion compliance audit report. |
+| [`docs/sprint4-staging-runbook.md`](docs/sprint4-staging-runbook.md) | Sprint 4 staging residual checklist and Supabase CA certificate procedure. |
+
+
 ## Development status
 
 Sprint 1 account functionality includes institutional registration, consent
 recording, email verification, email/password login, logout, a protected
 dashboard, and Django admin support for the custom email-based User model.
-Server creation, CoR uploads, discussions, scheduling, moderation, password
-reset, two-factor authentication, and social login remain out of scope.
+
+Sprint 2 adds the server lifecycle and CoR-based membership workflows:
+class server creation requests with CoR upload, join requests with CoR and
+subject confirmation, President join-request review with mandatory rejection
+reason, CoR deletion after approval/rejection, server membership roles
+(Student/Officer/President), member list, role change, presidency transfer,
+and server deletion by Platform Admin. Channels, discussions, announcements,
+moderation, and notifications are implemented as described in the Routes
+section above.
+
+Still not implemented: password reset, two-factor authentication, social
+login, calendar event editing or scheduling (calendar is read-only),
+server browsing/discovery, public channels, and a global President/Officer
+role (roles are server-scoped only).
