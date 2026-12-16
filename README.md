@@ -64,6 +64,9 @@ configured test database, so its PostgreSQL role must have `CREATEDB`.
 - `/accounts/dashboard/` — protected account dashboard for verified users
 - `/servers/request/` — verified students submit a CoR-backed class server
   request for Admin review
+- `/servers/join/` — verified students select an active server from a dropdown
+  and submit a CoR-backed join request for President review (not a dedicated
+  browse/discovery page)
 - `/servers/request/<request-id>/cor/` — active staff can inspect a request's
   private CoR; the storage key is never exposed as a public URL
 - `/servers/admin/server-requests/` — active staff review pending server
@@ -86,9 +89,9 @@ configured test database, so its PostgreSQL role must have `CREATEDB`.
 - `/admin/` — Django administration
 
 Implemented workflows:
-- Account registration, email verification, login, logout, dashboard
+- Account registration (email-based, without CoR), email verification, login, logout, dashboard
 - CoR-backed server creation requests (verified students) and Admin review/decision
-- CoR-backed join requests (verified students) and President review/decision
+- CoR-backed join requests (verified students select an active server on `/servers/join/`) and President review/decision
 - Server membership (Student/Officer/President), member list, role change,
   presidency transfer, active server switching
 - Channels (Announcements, Calendar, Rules, Subject), thread creation and replies,
@@ -102,7 +105,7 @@ Implemented workflows:
 Not yet implemented:
 - Password reset, two-factor authentication, social login
 - Calendar event editing or scheduling (calendar is read-only, announcement-driven)
-- Server browsing/discovery for servers you are not a member of
+- Dedicated server browsing/discovery page (active servers are selectable only via `/servers/join/`)
 - Public channels
 - Global President/Officer role (roles are server-scoped only)
 
@@ -359,7 +362,7 @@ server membership, not stored as a global User role.
 |---|---|
 | [`docs/DEPLOYMENT.md`](docs/DEPLOYMENT.md) | Technical deployment guide for Render + Supabase: environment variables, database, SMTP, static files, deployment procedure, verification. |
 | [`docs/ADMIN_GUIDE.md`](docs/ADMIN_GUIDE.md) | Platform administrator manual: admin access, server request approvals, account deactivation/restoration, audit log inspection. |
-| [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) | Student and class officer guide: registration with CoR, channel navigation, anonymous posting, announcement tags, calendar, troubleshooting. |
+| [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md) | Student and class officer guide: account registration, CoR-backed server creation and join requests, channel navigation, anonymous posting, announcement tags, calendar, troubleshooting. |
 | [`docs/production-deployment-runbook.md`](docs/production-deployment-runbook.md) | Issue #50 operational runbook: existing-service audit, CoR storage audit, migrations, email on Free Render, backups, smoke-test acceptance gate. |
 | [`docs/production-smoke-test-record.md`](docs/production-smoke-test-record.md) | Issue #50 smoke-test evidence template for post-deploy verification. |
 | [`docs/cor-storage-operations.md`](docs/cor-storage-operations.md) | CoR storage contract, backend configuration, private bucket requirements, legacy-reference audit. |
@@ -385,5 +388,5 @@ section above.
 
 Still not implemented: password reset, two-factor authentication, social
 login, calendar event editing or scheduling (calendar is read-only),
-server browsing/discovery, public channels, and a global President/Officer
-role (roles are server-scoped only).
+dedicated server browsing/discovery page (active servers are selectable via `/servers/join/`),
+public channels, and a global President/Officer role (roles are server-scoped only).
