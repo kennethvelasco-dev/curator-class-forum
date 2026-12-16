@@ -1,8 +1,8 @@
 # Deployment Guide — Curator Class Forum
 
-**Purpose:** Technical guide for deploying the existing Curator application to the already-established Render web service and Supabase project. This is the primary technical deployment guide. Detailed operational procedures, safety requirements, and evidence recording live in [`docs/production-deployment-runbook.md`](docs/production-deployment-runbook.md) (Issue #50 runbook). Do not duplicate that runbook here; link to it for step-by-step operational detail.
+**Purpose:** Technical guide for deploying the existing Curator application to the already-established Render web service and Supabase project. This is the primary technical deployment guide. Detailed operational procedures, safety requirements, and evidence recording live in [`production-deployment-runbook.md`](production-deployment-runbook.md) (Issue #50 runbook). Do not duplicate that runbook here; link to it for step-by-step operational detail.
 
-**Scope:** Deployment only. This document does not cover administrator workflows (see [`docs/ADMIN_GUIDE.md`](docs/ADMIN_GUIDE.md)) or student/officer usage (see [`docs/USER_GUIDE.md`](docs/USER_GUIDE.md)).
+**Scope:** Deployment only. This document does not cover administrator workflows (see [`ADMIN_GUIDE.md`](ADMIN_GUIDE.md)) or student/officer usage (see [`USER_GUIDE.md`](USER_GUIDE.md)).
 
 ---
 
@@ -97,7 +97,7 @@ A successful `migrate` command alone does not prove certificate verification occ
 ### Manual migration considerations
 
 - Render Free does **not** support pre-deploy commands. Migrations are **not** run by Render automatically.
-- Apply migrations manually from a trusted operator machine against Supabase PostgreSQL, following the backup → plan → rehearse → migrate procedure in [`docs/production-deployment-runbook.md`](docs/production-deployment-runbook.md) (section 5).
+- Apply migrations manually from a trusted operator machine against Supabase PostgreSQL, following the backup → plan → rehearse → migrate procedure in [`production-deployment-runbook.md`](production-deployment-runbook.md) (section 5).
 
 ### SMTP configuration
 
@@ -171,7 +171,7 @@ Deploy the existing application using the already-established Render service and
    - `DATABASE_ENGINE=postgresql`, `DATABASE_URL` (or discrete `POSTGRES_*`), `POSTGRES_SSLMODE=verify-full`, `POSTGRES_SSLROOTCERT=/etc/secrets/supabase-postgres-ca.pem`
    - CoR storage variables (preserve existing backend value until the audit is complete and a backend change is approved)
    - `EMAIL_BACKEND=django.core.mail.backends.smtp.EmailBackend`, `EMAIL_HOST`, `EMAIL_PORT`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`, `EMAIL_USE_TLS=True`, `DEFAULT_FROM_EMAIL`
-4. **Apply migrations manually** from a trusted local machine against Supabase PostgreSQL (Render Free runs no pre-deploy commands). Follow the serialization, backup, cutoff, rehearsal, and verification procedure in [`docs/production-deployment-runbook.md`](docs/production-deployment-runbook.md) section 5.
+4. **Apply migrations manually** from a trusted local machine against Supabase PostgreSQL (Render Free runs no pre-deploy commands). Follow the serialization, backup, cutoff, rehearsal, and verification procedure in [`production-deployment-runbook.md`](production-deployment-runbook.md) section 5.
 5. **Align the Render start command** when intentionally changing it:
    ```
    gunicorn --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 150 config.wsgi:application
@@ -195,11 +195,11 @@ Deploy the existing application using the already-established Render service and
 - Register a test institutional email and confirm the verification email is received and the link succeeds
 
 ### Linked references
-- [`docs/production-deployment-runbook.md`](docs/production-deployment-runbook.md) — Issue #50 operational runbook: existing-service audit, provider constraints, CoR storage audit, environment variables, migrations, application deploy, email on Free Render, static files/HTTPS/security, CoR private storage, backups, local checks, after-deploy acceptance gate.
-- [`docs/sprint4-staging-runbook.md`](docs/sprint4-staging-runbook.md) — staging residual checklist, Supabase CA certificate procedure, announcement migration compatibility, CA verification evidence, staging smoke test.
-- [`docs/cor-storage-operations.md`](docs/cor-storage-operations.md) — CoR storage contract, backend configuration, private bucket requirements, timeouts/retries, legacy-reference audit, backend switching and rollback.
-- [`docs/production-smoke-test-record.md`](docs/production-smoke-test-record.md) — evidence template for post-deploy verification.
-- [`docs/database-schema.md`](docs/database-schema.md) — implemented and planned database entities.
+- [`production-deployment-runbook.md`](production-deployment-runbook.md) — Issue #50 operational runbook: existing-service audit, provider constraints, CoR storage audit, environment variables, migrations, application deploy, email on Free Render, static files/HTTPS/security, CoR private storage, backups, local checks, after-deploy acceptance gate.
+- [`sprint4-staging-runbook.md`](sprint4-staging-runbook.md) — staging residual checklist, Supabase CA certificate procedure, announcement migration compatibility, CA verification evidence, staging smoke test.
+- [`cor-storage-operations.md`](cor-storage-operations.md) — CoR storage contract, backend configuration, private bucket requirements, timeouts/retries, legacy-reference audit, backend switching and rollback.
+- [`production-smoke-test-record.md`](production-smoke-test-record.md) — evidence template for post-deploy verification.
+- [`database-schema.md`](database-schema.md) — implemented and planned database entities.
 
 ### Free-tier limitations (disclosed)
 - Render Free web services cannot run pre-deploy commands; migrations are manual.
