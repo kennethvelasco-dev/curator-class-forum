@@ -112,7 +112,7 @@ After signing in with a verified account, you can either request a new class ser
   - Authorship can only be revealed for a **reported anonymous reply** (there must be an existing `ContentReport` targeting an anonymous reply; unflagged posts and threads cannot be revealed through this endpoint).
   - The viewer must submit a **non-empty written justification (`reason`)**.
   - Only the server's active **President** (when not platform staff), or a **Platform Admin** (`is_staff=True`, `is_active=True`) **when at least one open abuse-of-authority report exists for that server** (selecting that open report in the form), can reveal authorship. A President who is also platform staff is subject to the Platform Admin check and likewise requires an open abuse-of-authority report.
-  - Officers and regular Students cannot reveal authorship.
+  - Holding the server-scoped Officer role alone does not grant permission to reveal anonymous authorship. Access is restricted to an authorized active President or an active Platform Admin, subject to the applicable report and authorization requirements. Regular Students cannot reveal authorship.
   - Each authorship view records an audit entry (`AUTHORSHIP_VIEWED`) in `ModerationAuditLog` with the viewer, reason, and timestamp, and sends an in-app notification to the reply author (`"Your identity was viewed for an anonymous reply."`) without disclosing who viewed it.
 - **Thread authors** can see their own moderation reason on a thread; non-authors see an empty string.
 - **Reply authors** can see their own moderation reason on a reply; non-authors see an empty string.
@@ -186,7 +186,7 @@ Tags in the `CALENDAR_TAGS` set (`class_status`, `assignment`, `quiz`, `exam`, `
 | "You do not have an active membership in that server" | You're not a member, or your membership is left/removed | Contact the server's President or an administrator. |
 | 404 on a channel URL | You lack access to that channel or server | Channel access is enforced server-side. A 404 is returned for unauthorized access. |
 | Cannot create a thread/reply | You're not an active member of the channel's server | Verify your membership status on your dashboard. |
-| 404 on `/channels/calendar/` or `/channels/<server_id>/calendar/` | You have no active server membership with a calendar channel | Confirm your server membership on your dashboard. |
+| 404 on `/channels/calendar/` or `/channels/<server_id>/calendar/` | You are not an active member of the server identified in that URL, or that server is inactive | Check that you are an active member of the specific server identified in the calendar URL; membership in a different server does not grant access. Confirm the server is active and you are using the correct calendar link. |
 | Calendar opens with no subject events | You have no approved subject enrollments, or no scheduled events exist in that period | Confirm your approved subject enrollments or check announcements in your subject channels. |
 
 ### Unavailable features (disclosed)
