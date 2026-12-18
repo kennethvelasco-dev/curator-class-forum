@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+
+{% block title %}{{ server.name }} — Curator{% endblock %}
+
+{% block content %}
+<section class="server-space">
+    <aside class="server-sidebar">
+        <div class="server-sidebar-heading">
+            <strong>{{ server.name }}</strong>
+            {% if server.section %}<span>{{ server.section }}</span>{% endif %}
+            <span class="server-role">{{ membership.get_role_display }}</span>
+        </div>
+
+        {% if can_manage_channels %}
+            <a class="button server-create-channel" href="{% url 'channels:create_subject' server.pk %}">
+                Create Channel
+            </a>
+        {% endif %}
+
+        <nav class="server-channel-nav" aria-label="{{ server.name }} channels">
+            <a href="{% url 'announcements:feed' server.pk %}">Announcements</a>
+            {% for channel in channels %}
+                {% if channel.channel_type == "rules" %}
+                    <a href="{% url 'channels:rules' server.pk %}">{{ channel.name }}</a>
+                {% elif channel.channel_type == "calendar" %}
+                    <a href="{% url 'channels:calendar' server.pk %}">{{ channel.name }}</a>
+                {% elif channel.channel_type == "subject" %}
+                    <a href="{% url 'channels:subject' server.pk channel.pk %}">{{ channel.name }}</a>
+                {% endif %}
+            {% endfor %}
+        </nav>
+    </aside>
+
+    <main class="server-main">
+        <header class="server-main-header">
+            <div>
+                <p class="eyebrow">{{ server.section|default:"Class server" }}</p>
+                <h1>{{ server.name }}</h1>
+            </div>
+            {% if can_manage_members %}
+                <a class="button" href="{% url 'servers:server_member_list' server.pk %}">Manage members</a>
+            {% endif %}
+        </header>
+
+        {% if is_president or is_officer %}
+            <aside class="role-management-panel" aria-label="Server management">
+                <h2>{% if is_president %}President tools{% else %}Officer tools{% endif %}</h2>
+                <div class="role-management-actions">
+                    {% if can_manage_channels %}
+                        <a href="{% url 'channels:create_subject' server.pk %}">Create subject channel</a>
+                        <a href="{% url 'announcements:create' server.pk %}">Create announcement</a>
+                    {% endif %}
+                    {% if can_manage_members %}
+                        <a href="{% url 'servers:server_member_list' server.pk %}">Manage members</a>
+                        <a href="{% url 'servers:transfer_presidency' server.pk %}">Transfer presidency</a>
+                    {% endif %}
+                </div>
+            </aside>
+        {% endif %}
+
+        <section class="server-overview">
+            {% if server.description %}
+                <p>{{ server.description }}</p>
+            {% else %}
+                <p class="muted">No server description has been added.</p>
+            {% endif %}
+        </section>
+
+        <section class="server-subject-grid" aria-labelledby="subjects-heading">
+            <div class="server-section-heading">
+                <h2 id="subjects-heading">Subjects</h2>
+                {% if can_manage_channels %}
+                    <a class="button button-secondary" href="{% url 'channels:create_subject' server.pk %}">
+                        Add subject
+                    </a>
+                {% endif %}
+            </div>
+
+            {% if subject_channels %}
+                <div class="subject-card-list">
+                    {% for channel in subject_channels %}
+                        <a class="subject-card" href="{% url 'channels:subject' server.pk channel.pk %}">
+                            <strong>{{ channel.subject_code|default:channel.slug }}</strong>
+                            <span>{{ channel.name }}</span>
+                        </a>
+                    {% endfor %}
+                </div>
+            {% else %}
+                <p class="muted">No subject channels have been added.</p>
+            {% endif %}
+        </section>
+
+        <section class="server-actions">
+            <a class="button" href="{% url 'announcements:feed' server.pk %}">View announcements</a>
+            {% if can_manage_channels %}
+                <a class="button button-secondary" href="{% url 'announcements:create' server.pk %}">
+                    Create announcement
+                </a>
+            {% endif %}
+        </section>
+    </main>
+</section>
+{% endblock %}

@@ -1,151 +1,95 @@
-
 {% extends "base.html" %}
+{% load static %}
 
 {% block title %}{{ channel.name }} | Curator{% endblock %}
 
 {% block content %}
-<section class="subject-page">
-
-    <header class="subject-header">
-        <p class="eyebrow">{{ server.name }}</p>
-
+<div class="server-workspace-shell subject-workspace-shell">
+{% include "servers/_server_workspace.html" %}
+<main class="subject-workspace-main">
+    <header class="subject-workspace-header">
+        <p class="eyebrow">Subject channel</p>
         <h1>{{ channel.name }}</h1>
-
-        <p class="subject-code">
-            Subject Code: {{ channel.slug }}
-        </p>
-
-        <div class="professor-details">
-            <h2>Professor Information</h2>
-
-            <p>
-                <strong>Professor:</strong>
-                {{ channel.professor_name|default:"Not provided" }}
-            </p>
-
-            <p>
-                <strong>Official Email:</strong>
+        <p class="subject-code">Subject code: {{ channel.slug }}</p>
+        <div class="subject-professor-row">
+            <span><strong>Professor:</strong> {{ channel.professor_name|default:"Not provided" }}</span>
+            <span>
+                <strong>Email:</strong>
                 {% if channel.professor_email %}
-                    <a href="mailto:{{ channel.professor_email }}">
-                        {{ channel.professor_email }}
-                    </a>
+                    <a href="mailto:{{ channel.professor_email }}">{{ channel.professor_email }}</a>
                 {% else %}
                     Not provided
                 {% endif %}
-            </p>
-
-            <p>
-                <strong>Consultation Information:</strong>
-                {{ channel.office_hours|default:"Not provided" }}
-            </p>
+            </span>
+            <span><strong>Consultation:</strong> {{ channel.office_hours|default:"Not provided" }}</span>
         </div>
+        {% if can_edit %}
+            <div class="subject-workspace-admin-links">
+                <a href="{% url 'channels:edit_subject' server.pk channel.pk %}">Edit subject</a>
+                <a href="{% url 'moderation:report_queue' server.pk %}">Review reports</a>
+            </div>
+        {% endif %}
     </header>
 
-    <div class="subject-content">
-        <p class="muted">
-            Welcome to {{ channel.name }}.
-        </p>
-        <p>
-            <a href="{% url 'announcements:feed' server.pk %}">
-                View all server announcements
-            </a>
-            · <a href="{% url 'channels:calendar' server.pk %}">Class Calendar</a>
-        </p>
-    </div>
-    {% if can_edit %}
-        <p>
-            <a href="{% url 'channels:edit_subject' server.pk channel.pk %}">
-                Edit Subject Channel
-            </a>
-            · <a href="{% url 'moderation:report_queue' server.pk %}">
-                Review content reports
-            </a>
-        </p>
-    {% endif %}
+    <section class="subject-discussion-feed" aria-label="Discussions">
+        {% for item in thread_items %}
+            <article class="subject-thread">
+                <div class="subject-thread-meta">
+                    {% include "discussions/_identity.html" with identity=item.identity %}
+                    <time datetime="{{ item.last_activity|date:'c' }}">{{ item.last_activity|date:"M d · h:i A" }}</time>
+                </div>
+                <h2>
+                    <a href="{% url 'discussions:thread_detail' item.id %}">{{ item.title }}</a>
+                </h2>
+                <div class="subject-thread-body">{{ item.body|linebreaks }}</div>
+                <div class="subject-thread-actions">
+                    <a href="{% url 'discussions:thread_detail' item.id %}">
+                        {{ item.reply_count }} repl{{ item.reply_count|pluralize:"y,ies" }}
+                    </a>
+                </div>
+            </article>
+        {% empty %}
+            <p class="muted">No discussions yet.</p>
+        {% endfor %}
 
-    <section class="announcement-group subject-announcements">
-        <h2>Announcements for {{ channel.name }}</h2>
+        {% if pagination.has_other_pages %}
+            <nav class="pagination" aria-label="Thread pagination">
+                {% if pagination.has_previous %}<a href="{{ pagination.previous_url }}" rel="prev">Previous</a>{% endif %}
+                <span>Page {{ pagination.number }}</span>
+                {% if pagination.has_next %}<a href="{{ pagination.next_url }}" rel="next">Next</a>{% endif %}
+            </nav>
+        {% endif %}
+    </section>
+
+    <div class="subject-workspace-composer">
+        <a class="button" href="{% url 'channels:create_thread' server.pk channel.pk %}">Create post</a>
+    </div>
+</main>
+
+<aside class="subject-announcement-rail" aria-label="Subject announcements">
+    <div class="subject-announcement-rail-header">
+        <h2>Announcements · {{ channel.slug }}</h2>
+        <a href="{% url 'announcements:feed' server.pk %}">See all</a>
+    </div>
+    <div class="subject-announcement-rail-body">
         {% for announcement in announcement_page %}
             {% include "announcements/_announcement_card.html" with server=server announcement=announcement can_manage=can_edit %}
         {% empty %}
-        <p class="muted">No announcements for this subject yet.</p>
+            <p class="muted">No announcements for this subject yet.</p>
         {% endfor %}
         {% if announcement_pagination.has_previous or announcement_pagination.has_next %}
-        <nav class="pagination" aria-label="Subject announcement pagination">
-            {% if announcement_pagination.has_previous %}
-            <a href="{{ announcement_pagination.previous_url }}" rel="prev">Previous</a>
-            {% else %}
-            <span aria-disabled="true">Previous</span>
-            {% endif %}
-            <span>Page {{ announcement_pagination.number }}</span>
-            {% if announcement_pagination.has_next %}
-            <a href="{{ announcement_pagination.next_url }}" rel="next">Next</a>
-            {% else %}
-            <span aria-disabled="true">Next</span>
-            {% endif %}
-        </nav>
+            <nav class="pagination" aria-label="Subject announcement pagination">
+                {% if announcement_pagination.has_previous %}
+                    <a href="{{ announcement_pagination.previous_url }}" rel="prev">Previous</a>
+                {% endif %}
+                <span>Page {{ announcement_pagination.number }}</span>
+                {% if announcement_pagination.has_next %}
+                    <a href="{{ announcement_pagination.next_url }}" rel="next">Next</a>
+                {% endif %}
+            </nav>
         {% endif %}
-    </section>
-
-    <a href="{% url 'channels:create_thread' server.pk channel.pk %}" class="button">
-        Start a Thread
-    </a>
-
-    <section class="thread-section">
-        <h2>Discussions</h2>
-
-        {% for item in thread_items %}
-        <article class="thread-card">
-            <h3>
-                <a href="{% url 'discussions:thread_detail' item.id %}">
-                    {{ item.title }}
-                </a>
-            </h3>
-
-            <p class="thread-author">
-                Posted by:
-                {% include "discussions/_identity.html" with identity=item.identity %}
-            </p>
-
-            <p class="thread-metadata">
-                <span class="reply-count-badge">
-                    {{ item.reply_count }} repl{{ item.reply_count|pluralize:"y,ies" }}
-                </span>
-                <time datetime="{{ item.last_activity|date:'c' }}">
-                    Last activity {{ item.last_activity|date:"M d, Y - h:i A" }}
-                </time>
-            </p>
-
-            <div class="thread-body">
-                {{ item.body|linebreaks }}
-            </div>
-        </article>
-        {% empty %}
-        <p class="muted">
-            No discussions yet. Be the first to start a thread!
-        </p>
-        {% endfor %}
-    </section>
-
-    {% if pagination.has_other_pages %}
-    <nav class="pagination" aria-label="Thread pagination">
-        {% if pagination.has_previous %}
-        <a href="{{ pagination.previous_url }}" rel="prev">Previous</a>
-        {% else %}
-        <span aria-disabled="true">Previous</span>
-        {% endif %}
-        <span>Page {{ pagination.number }}</span>
-        {% if pagination.has_next %}
-        <a href="{{ pagination.next_url }}" rel="next">Next</a>
-        {% else %}
-        <span aria-disabled="true">Next</span>
-        {% endif %}
-    </nav>
-    {% endif %}
-
-    <a href="{% url 'accounts:dashboard' %}">
-        Back to Dashboard
-    </a>
-
-</section>
+    </div>
+</aside>
+</div>
+<script src="{% static 'js/channel-modal.js' %}" defer></script>
 {% endblock %}

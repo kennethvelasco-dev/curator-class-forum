@@ -1,0 +1,72 @@
+<aside class="server-workspace-sidebar">
+    <div class="server-workspace-heading">
+        <strong>{{ workspace_server.name }}</strong>
+        {% if workspace_server.section %}<span>{{ workspace_server.section }}</span>{% endif %}
+        <span class="server-workspace-role">{{ workspace_membership.get_role_display }}</span>
+    </div>
+
+    <div class="nav-label">Channels</div>
+    <nav class="server-workspace-channels" aria-label="{{ workspace_server.name }} channels">
+        <a href="{% url 'announcements:feed' workspace_server.pk %}"><span>#</span> announcements</a>
+        {% for channel in workspace_channels %}
+            {% if channel.channel_type == "subject" %}
+                <a href="{% url 'channels:subject' workspace_server.pk channel.pk %}"{% if request.resolver_match.kwargs.channel_id|add:"0" == channel.pk %} class="active"{% endif %}>
+                    <span aria-hidden="true">#</span> {{ channel.subject_code|default:channel.slug }}
+                </a>
+            {% elif channel.channel_type == "calendar" %}
+                <a href="{% url 'channels:calendar' workspace_server.pk %}"><span>#</span> {{ channel.name }}</a>
+            {% elif channel.channel_type == "rules" %}
+                <a href="{% url 'channels:rules' workspace_server.pk %}"><span>#</span> {{ channel.name }}</a>
+            {% endif %}
+        {% endfor %}
+    </nav>
+
+    <div class="server-workspace-actions">
+        {% if workspace_can_manage %}
+            <button class="server-create-channel" type="button" data-channel-modal-open>
+                + Create Channel
+            </button>
+        {% endif %}
+        {% if workspace_membership.role == "president" or workspace_membership.role == "officer" %}
+            <a href="{% url 'servers:server_member_list' workspace_server.pk %}">Members</a>
+        {% endif %}
+        {% if workspace_membership.role == "president" %}
+            <a href="{% url 'servers:join_request_queue' %}">Join requests</a>
+            <a href="{% url 'moderation:report_queue' workspace_server.pk %}">Reports</a>
+        {% endif %}
+    </div>
+</aside>
+
+{% if workspace_can_manage %}
+<div class="channel-modal" data-channel-modal hidden>
+    <div class="channel-modal-backdrop" data-channel-modal-close></div>
+    <section class="channel-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="create-channel-title">
+        <button class="channel-modal-close" type="button" aria-label="Close" data-channel-modal-close>&times;</button>
+        <h2 id="create-channel-title">Create Channel</h2>
+        <form method="post" action="{% url 'channels:create_subject' workspace_server.pk %}" class="channel-modal-form">
+            {% csrf_token %}
+            <input type="hidden" name="next" value="{{ request.get_full_path }}">
+
+            <label for="create-channel-name">Channel name</label>
+            <input id="create-channel-name" name="name" maxlength="100" required>
+
+            <label for="create-channel-code">Subject code</label>
+            <input id="create-channel-code" name="subject_code" required>
+
+            <label for="create-channel-professor">Professor name</label>
+            <input id="create-channel-professor" name="professor_name" maxlength="255">
+
+            <label for="create-channel-email">Professor official email</label>
+            <input id="create-channel-email" name="professor_email" type="email" maxlength="254">
+
+            <label for="create-channel-hours">Office hours</label>
+            <input id="create-channel-hours" name="office_hours" maxlength="255">
+
+            <div class="channel-modal-actions">
+                <button class="button button-secondary" type="button" data-channel-modal-close>Cancel</button>
+                <button class="button" type="submit">Create Channel</button>
+            </div>
+        </form>
+    </section>
+</div>
+{% endif %}

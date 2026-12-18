@@ -1,0 +1,30 @@
+name: curator-class-forum-demo
+
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Run Compose with --env-file .env.demo}
+      POSTGRES_USER: ${POSTGRES_USER:?Run Compose with --env-file .env.demo}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Run Compose with --env-file .env.demo}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - curator_demo_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$${POSTGRES_USER}\" -d \"$${POSTGRES_DB}\""]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  mailpit:
+    image: axllent/mailpit:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:1025:1025"
+      - "127.0.0.1:8025:8025"
+
+volumes:
+  curator_demo_pgdata:

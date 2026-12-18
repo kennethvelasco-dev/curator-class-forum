@@ -1,8 +1,12 @@
 {% extends "base.html" %}
+{% load static %}
 
 {% block title %}Announcements | {{ server.name }} | Curator{% endblock %}
 
 {% block content %}
+<div class="server-workspace-shell">
+{% include "servers/_server_workspace.html" %}
+<main class="server-workspace-main">
 <section class="subject-page announcement-feed">
     <header class="subject-header">
         <p class="eyebrow">{{ server.name }}</p>
@@ -52,4 +56,7 @@
 
     <a href="{% url 'accounts:dashboard' %}">Back to Dashboard</a>
 </section>
+</main>
+</div>
+<script src="{% static 'js/channel-modal.js' %}" defer></script>
 {% endblock %}

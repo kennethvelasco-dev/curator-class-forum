@@ -35,6 +35,11 @@ urlpatterns = [
     ),
     path("switch/", views.switch_server, name="switch_server"),
     path(
+        "<int:server_id>/",
+        views.server_home,
+        name="server_home",
+    ),
+    path(
         "<int:server_id>/members/",
         views.server_member_list,
         name="server_member_list",

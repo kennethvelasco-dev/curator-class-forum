@@ -438,6 +438,8 @@ media/
 .env
 .env.*
 !.env.example
+!.env.demo.example
+/.env.demo
 
 # CoR samples contain personal data
 cor_samples/
