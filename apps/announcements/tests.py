@@ -1299,6 +1299,25 @@ class AnnouncementPublishingTests(TestCase):
             1,
         )
 
+    def test_inactive_announcement_author_displays_deleted_account(self):
+        self.create_published_announcement()
+        self.client.force_login(self.president)
+
+        self.officer.is_active = False
+        self.officer.save(update_fields=("is_active",))
+        response = self.client.get(self.subject_page_url())
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, "Deleted account")
+        self.assertNotContains(response, self.officer.full_name)
+
+        self.officer.is_active = True
+        self.officer.save(update_fields=("is_active",))
+        restored_response = self.client.get(self.subject_page_url())
+
+        self.assertEqual(restored_response.status_code, 200)
+        self.assertContains(restored_response, self.officer.full_name)
+
     def test_enrolled_student_can_read_announcement_on_subject_page(self):
         membership = Membership.objects.get(
             user=self.student,

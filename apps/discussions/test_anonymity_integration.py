@@ -243,13 +243,41 @@ class ResolveIdentitiesTests(TestCase):
         self.assertFalse(a1.show_author_badge)  # named thread, anonymous reply -> suppress
         self.assertTrue(a2.show_author_badge)   # named thread, named reply -> badge
 
-    def test_inactive_named_author_is_not_treated_as_deleted(self):
+    def test_inactive_named_author_is_deleted_account(self):
         thread = make_thread(self.alice, channel=self.channel, anonymous=False)
+        reply = make_reply(thread, self.alice, anonymous=False)
         type(self.alice).objects.filter(pk=self.alice.pk).update(is_active=False)
 
-        (identity,) = resolve_identities(thread, [thread])
+        identities = resolve_identities(thread, [thread, reply])
 
-        self.assertEqual(identity.display_name, "Alice Starter")
+        self.assertEqual(
+            [identity.display_name for identity in identities],
+            ["Deleted account", "Deleted account"],
+        )
+
+        type(self.alice).objects.filter(pk=self.alice.pk).update(is_active=True)
+        identities = resolve_identities(thread, [thread, reply])
+        self.assertEqual(
+            [identity.display_name for identity in identities],
+            ["Alice Starter", "Alice Starter"],
+        )
+
+    def test_inactive_anonymous_author_is_deleted_account(self):
+        thread = make_thread(self.alice, channel=self.channel, anonymous=True)
+        ensure_alias_for_post(thread)
+        reply = make_reply(thread, self.alice, anonymous=True)
+        ensure_alias_for_post(reply)
+        type(self.alice).objects.filter(pk=self.alice.pk).update(is_active=False)
+
+        identities = resolve_identities(thread, [thread, reply])
+
+        self.assertEqual(
+            [identity.display_name for identity in identities],
+            ["Deleted account", "Deleted account"],
+        )
+        self.assertTrue(
+            all(identity.is_anonymous for identity in identities)
+        )
 
     def test_two_queries_regardless_of_post_count(self):
         thread, replies = self.build(thread_anonymous=True)

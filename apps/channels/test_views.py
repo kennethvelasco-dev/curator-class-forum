@@ -1,6 +1,7 @@
 ﻿
 from unittest.mock import patch
 from urllib.parse import parse_qs, urlparse
+from uuid import uuid4
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
@@ -9,7 +10,13 @@ from django.utils import timezone
 
 from apps.announcements.models import Announcement, AnnouncementTag
 from apps.channels.models import Channel, ChannelType
-from apps.discussions.models import Thread
+from apps.discussions.models import Reply, Thread
+from apps.moderation.models import (
+    AuditAction,
+    ContentReport,
+    ModerationAuditLog,
+    ReportReason,
+)
 from apps.servers.models import (
     Membership,
     MembershipRole,
@@ -569,3 +576,342 @@ class SubjectChannelViewTests(TestCase):
 
         other_channel.refresh_from_db()
         self.assertEqual(other_channel.name, "Physics")
+
+
+class ForumChannelViewTests(TestCase):
+    def setUp(self):
+        self.officer = User.objects.create_user(
+            email="forum-officer@example.com",
+            password="StrongPass123",
+            full_name="Forum Officer",
+            is_email_verified=True,
+        )
+        self.president = User.objects.create_user(
+            email="forum-president@example.com",
+            password="StrongPass123",
+            full_name="Forum President",
+            is_email_verified=True,
+        )
+        self.student = User.objects.create_user(
+            email="forum-student@example.com",
+            password="StrongPass123",
+            full_name="Forum Student",
+            is_email_verified=True,
+        )
+        self.server = Server.objects.create(
+            name="Forum Class",
+            slug="forum-class",
+        )
+        self.officer_membership = Membership.objects.create(
+            user=self.officer,
+            server=self.server,
+            role=MembershipRole.OFFICER,
+            status=MembershipStatus.ACTIVE,
+        )
+        Membership.objects.create(
+            user=self.president,
+            server=self.server,
+            role=MembershipRole.PRESIDENT,
+            status=MembershipStatus.ACTIVE,
+        )
+        Membership.objects.create(
+            user=self.student,
+            server=self.server,
+            role=MembershipRole.STUDENT,
+            status=MembershipStatus.ACTIVE,
+        )
+
+    def create_forum_channel(self):
+        return Channel.objects.create(
+            server=self.server,
+            name="General Discussion",
+            slug="general-discussion",
+            channel_type=ChannelType.FORUM,
+        )
+
+    def test_officer_can_create_forum_channel(self):
+        self.client.force_login(self.officer)
+
+        response = self.client.post(
+            reverse("channels:create_forum", args=[self.server.pk]),
+            {
+                "name": "Study Hall",
+                "slug": "Study-Hall",
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        channel = Channel.objects.get(
+            server=self.server,
+            channel_type=ChannelType.FORUM,
+        )
+        self.assertEqual(channel.name, "Study Hall")
+        self.assertEqual(channel.slug, "study-hall")
+
+    def test_president_can_edit_forum_channel(self):
+        channel = self.create_forum_channel()
+        self.client.force_login(self.president)
+
+        response = self.client.post(
+            reverse(
+                "channels:edit_forum",
+                args=[self.server.pk, channel.pk],
+            ),
+            {
+                "edit_version": channel.edit_version,
+                "name": "General Q&A",
+                "slug": "general-q-and-a",
+            },
+        )
+
+        self.assertEqual(response.status_code, 302)
+        channel.refresh_from_db()
+        self.assertEqual(channel.name, "General Q&A")
+        self.assertEqual(channel.slug, "general-q-and-a")
+
+    def test_officer_can_archive_forum_channel_and_preserve_history(self):
+        channel = self.create_forum_channel()
+        thread = Thread.objects.create(
+            channel=channel,
+            author=self.officer,
+            title="Retained forum thread",
+            body="Retained thread body.",
+        )
+        reply = Reply.objects.create(
+            thread=thread,
+            author=self.officer,
+            body="Retained reply body.",
+        )
+        report = ContentReport.objects.create(
+            server=self.server,
+            reporter=self.officer,
+            thread=thread,
+            reason=ReportReason.SPAM,
+            description="Retained report.",
+        )
+        audit = ModerationAuditLog.objects.create(
+            server=self.server,
+            actor=self.officer,
+            thread=thread,
+            report=report,
+            action=AuditAction.REMOVED,
+            reason="Retained moderation decision.",
+            event_key=f"forum-archive-test:{uuid4()}",
+        )
+        self.client.force_login(self.officer)
+
+        response = self.client.post(
+            reverse(
+                "channels:delete_forum",
+                args=[self.server.pk, channel.pk],
+            )
+        )
+
+        self.assertEqual(response.status_code, 302)
+        channel.refresh_from_db()
+        self.assertTrue(channel.is_archived)
+        self.assertTrue(Thread.objects.filter(pk=thread.pk).exists())
+        self.assertTrue(Reply.objects.filter(pk=reply.pk).exists())
+        self.assertTrue(ContentReport.objects.filter(pk=report.pk).exists())
+        self.assertTrue(ModerationAuditLog.objects.filter(pk=audit.pk).exists())
+
+        manage_response = self.client.get(
+            reverse("channels:manage_forums", args=[self.server.pk])
+        )
+        self.assertNotContains(manage_response, channel.name)
+
+        dashboard_response = self.client.get(reverse("accounts:dashboard"))
+        self.assertNotContains(
+            dashboard_response,
+            reverse("channels:forum", args=[self.server.pk, channel.pk]),
+        )
+
+        create_thread_response = self.client.post(
+            reverse(
+                "channels:create_forum_thread",
+                args=[self.server.pk, channel.pk],
+            ),
+            {
+                "title": "Archived channel thread",
+                "body": "This must not be created.",
+            },
+        )
+        reply_response = self.client.post(
+            reverse("discussions:thread_detail", args=[thread.pk]),
+            {
+                "submission_key": str(uuid4()),
+                "body": "This reply must not be created.",
+            },
+        )
+
+        self.assertEqual(create_thread_response.status_code, 404)
+        self.assertEqual(reply_response.status_code, 404)
+        self.assertFalse(
+            Thread.objects.filter(title="Archived channel thread").exists()
+        )
+        self.assertFalse(
+            Reply.objects.filter(body="This reply must not be created.").exists()
+        )
+
+    def test_forum_channel_supports_thread_creation(self):
+        channel = self.create_forum_channel()
+        self.client.force_login(self.officer)
+
+        response = self.client.post(
+            reverse(
+                "channels:create_forum_thread",
+                args=[self.server.pk, channel.pk],
+            ),
+            {
+                "title": "Forum question",
+                "body": "A generic forum discussion.",
+            },
+        )
+
+        self.assertRedirects(
+            response,
+            reverse(
+                "channels:forum",
+                args=[self.server.pk, channel.pk],
+            ),
+        )
+        self.assertTrue(
+            Thread.objects.filter(
+                channel=channel,
+                title="Forum question",
+            ).exists()
+        )
+
+    def test_student_cannot_create_edit_or_delete_forum_channel(self):
+        channel = self.create_forum_channel()
+        self.client.force_login(self.student)
+
+        create_response = self.client.post(
+            reverse("channels:create_forum", args=[self.server.pk]),
+            {"name": "Student Channel", "slug": "student-channel"},
+        )
+        edit_response = self.client.post(
+            reverse(
+                "channels:edit_forum",
+                args=[self.server.pk, channel.pk],
+            ),
+            {
+                "edit_version": channel.edit_version,
+                "name": "Unauthorized Edit",
+                "slug": "unauthorized-edit",
+            },
+        )
+        delete_response = self.client.post(
+            reverse(
+                "channels:delete_forum",
+                args=[self.server.pk, channel.pk],
+            )
+        )
+
+        self.assertEqual(create_response.status_code, 404)
+        self.assertEqual(edit_response.status_code, 404)
+        self.assertEqual(delete_response.status_code, 404)
+        self.assertTrue(Channel.objects.filter(pk=channel.pk).exists())
+
+    def test_demoted_officer_cannot_manage_forum_channel(self):
+        channel = self.create_forum_channel()
+        self.officer_membership.role = MembershipRole.STUDENT
+        self.officer_membership.save(update_fields=["role"])
+        self.client.force_login(self.officer)
+
+        response = self.client.post(
+            reverse(
+                "channels:edit_forum",
+                args=[self.server.pk, channel.pk],
+            ),
+            {
+                "edit_version": channel.edit_version,
+                "name": "Demoted Officer Edit",
+                "slug": "demoted-officer-edit",
+            },
+        )
+
+        self.assertEqual(response.status_code, 404)
+        channel.refresh_from_db()
+        self.assertEqual(channel.name, "General Discussion")
+
+    def test_archiving_forum_does_not_affect_subject_channel(self):
+        forum = self.create_forum_channel()
+        subject = Channel.objects.create(
+            server=self.server,
+            name="Computer Science",
+            slug="CS101",
+            subject_code="CS101",
+            channel_type=ChannelType.SUBJECT,
+        )
+        self.client.force_login(self.officer)
+
+        response = self.client.post(
+            reverse(
+                "channels:delete_forum",
+                args=[self.server.pk, forum.pk],
+            )
+        )
+
+        self.assertEqual(response.status_code, 302)
+        subject.refresh_from_db()
+        self.assertFalse(subject.is_archived)
+        subject_response = self.client.get(
+            reverse(
+                "channels:subject",
+                args=[self.server.pk, subject.pk],
+            )
+        )
+        self.assertEqual(subject_response.status_code, 200)
+
+    def test_cross_server_membership_does_not_grant_management(self):
+        other_server = Server.objects.create(
+            name="Other Forum Class",
+            slug="other-forum-class",
+        )
+        self.client.force_login(self.officer)
+
+        response = self.client.post(
+            reverse("channels:create_forum", args=[other_server.pk]),
+            {"name": "Cross Server", "slug": "cross-server"},
+        )
+
+        self.assertEqual(response.status_code, 404)
+        self.assertFalse(
+            Channel.objects.filter(
+                server=other_server,
+                channel_type=ChannelType.FORUM,
+            ).exists()
+        )
+
+    def test_system_channel_cannot_be_managed_as_forum_channel(self):
+        rules = Channel.objects.create(
+            server=self.server,
+            name="Rules",
+            slug="rules",
+            channel_type=ChannelType.RULES,
+        )
+        self.client.force_login(self.officer)
+
+        edit_response = self.client.post(
+            reverse(
+                "channels:edit_forum",
+                args=[self.server.pk, rules.pk],
+            ),
+            {
+                "edit_version": rules.edit_version,
+                "name": "Changed Rules",
+                "slug": "changed-rules",
+            },
+        )
+        delete_response = self.client.post(
+            reverse(
+                "channels:delete_forum",
+                args=[self.server.pk, rules.pk],
+            )
+        )
+
+        self.assertEqual(edit_response.status_code, 404)
+        self.assertEqual(delete_response.status_code, 404)
+        rules.refresh_from_db()
+        self.assertEqual(rules.name, "Rules")

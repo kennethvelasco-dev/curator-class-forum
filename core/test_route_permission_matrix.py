@@ -78,6 +78,10 @@ PRESIDENT_SERVER_ROUTES = frozenset(
         "moderation:audit_log",
         "moderation:decide_report",
         "moderation:view_authorship",
+        "channels:manage_forums",
+        "channels:create_forum",
+        "channels:edit_forum",
+        "channels:delete_forum",
     }
 )
 
@@ -95,6 +99,8 @@ AUTHENTICATED_ROUTES = frozenset(
         "channels:edit_subject",
         "channels:create_subject",
         "channels:create_thread",
+        "channels:forum",
+        "channels:create_forum_thread",
         "discussions:thread_detail",
         "discussions:edit_thread",
         "discussions:edit_reply",
@@ -132,6 +138,12 @@ ROUTE_REVERSE_KWARGS = {
     "channels:subject": {"server_id": 1, "channel_id": 1},
     "channels:edit_subject": {"server_id": 1, "channel_id": 1},
     "channels:create_subject": {"server_id": 1},
+    "channels:manage_forums": {"server_id": 1},
+    "channels:create_forum": {"server_id": 1},
+    "channels:forum": {"server_id": 1, "channel_id": 1},
+    "channels:edit_forum": {"server_id": 1, "channel_id": 1},
+    "channels:delete_forum": {"server_id": 1, "channel_id": 1},
+    "channels:create_forum_thread": {"server_id": 1, "channel_id": 1},
     "channels:create_thread": {"server_id": 1, "channel_id": 1},
     "discussions:thread_detail": {"thread_id": 1},
     "discussions:edit_thread": {"thread_id": 1},

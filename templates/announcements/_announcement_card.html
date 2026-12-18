@@ -6,7 +6,14 @@
     <h3>{{ announcement.title }}</h3>
     <div>{{ announcement.body|linebreaks }}</div>
 
-    <p><strong>Posted by:</strong> {{ announcement.author.full_name }}</p>
+    <p>
+        <strong>Posted by:</strong>
+        {% if announcement.author.is_active %}
+            {{ announcement.author.full_name }}
+        {% else %}
+            Deleted account
+        {% endif %}
+    </p>
     <p class="announcement-timestamp">
         <strong>Posted:</strong>
         <time datetime="{{ announcement.created_at|date:'c' }}">

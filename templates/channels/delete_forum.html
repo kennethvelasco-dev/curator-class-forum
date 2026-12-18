@@ -1,0 +1,25 @@
+{% extends "base.html" %}
+
+{% block title %}Archive {{ channel.name }} | Curator{% endblock %}
+
+{% block content %}
+<section class="subject-channel-page">
+    <div class="account-card subject-channel-card">
+        <p class="eyebrow">{{ server.name }}</p>
+        <h1>Archive Forum Channel</h1>
+        <p>
+            Archive <strong>{{ channel.name }}</strong>? It will be removed from
+            normal navigation and access, but its discussions, reports, and
+            moderation audit history will remain available to authorized users.
+        </p>
+
+        <form method="post" class="account-form">
+            {% csrf_token %}
+            <button type="submit" class="button button--danger">
+                Archive Forum Channel
+            </button>
+            <a href="{% url 'channels:manage_forums' server.pk %}">Cancel</a>
+        </form>
+    </div>
+</section>
+{% endblock %}

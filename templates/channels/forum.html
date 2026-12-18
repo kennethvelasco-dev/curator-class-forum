@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+
+{% block title %}{{ channel.name }} | Curator{% endblock %}
+
+{% block content %}
+<section class="subject-page">
+    <header class="subject-header">
+        <p class="eyebrow">{{ server.name }}</p>
+        <h1>{{ channel.name }}</h1>
+        <p class="muted">Forum channel</p>
+    </header>
+
+    {% if can_edit %}
+    <p>
+        <a href="{% url 'channels:edit_forum' server.pk channel.pk %}">
+            Edit Forum Channel
+        </a>
+        · <a href="{% url 'channels:delete_forum' server.pk channel.pk %}">
+            Delete Forum Channel
+        </a>
+        · <a href="{% url 'channels:manage_forums' server.pk %}">
+            Manage Forum Channels
+        </a>
+    </p>
+    {% endif %}
+
+    {% include "channels/_thread_feed.html" %}
+
+    <a href="{% url 'accounts:dashboard' %}">
+        Back to Dashboard
+    </a>
+</section>
+{% endblock %}

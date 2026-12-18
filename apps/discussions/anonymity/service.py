@@ -92,17 +92,22 @@ def ensure_alias_for_post(post, *, label_factory=generate_label):
     )
 
 
-def _identity_for(post, thread, labels, names):
+def _identity_for(post, thread, labels, author_data):
     """Build one PostIdentity. Shared by every resolver so there is one rule."""
     if post.is_anonymous and post.author_id not in labels:
         logger.error(
             "Anonymous %s has no alias; showing generic text.",
             type(post).__name__,
         )
+    full_name, author_is_active = author_data.get(
+        post.author_id,
+        (None, True),
+    )
     return build_identity(
         is_anonymous=post.is_anonymous,
         alias_label=labels.get(post.author_id),
-        named_display_name=names.get(post.author_id),
+        named_display_name=full_name,
+        author_is_active=author_is_active,
         show_author_badge=author_badge_applies(
             post_author_id=post.author_id,
             thread_author_id=thread.author_id,
@@ -112,14 +117,17 @@ def _identity_for(post, thread, labels, names):
     )
 
 
-def _full_names(user_ids):
+def _author_data(user_ids):
     if not user_ids:
         return {}
-    return dict(
-        get_user_model()
-        .objects.filter(pk__in=user_ids)
-        .values_list("pk", "full_name")
-    )
+    return {
+        user_id: (full_name, is_active)
+        for user_id, full_name, is_active in (
+            get_user_model()
+            .objects.filter(pk__in=user_ids)
+            .values_list("pk", "full_name", "is_active")
+        )
+    }
 
 
 def resolve_identities(thread, posts):
@@ -136,8 +144,6 @@ def resolve_identities(thread, posts):
             raise ValueError("Thread does not match.")
 
     anonymous_ids = {p.author_id for p in posts if p.is_anonymous}
-    named_ids = {p.author_id for p in posts if not p.is_anonymous}
-
     labels = {}
     if anonymous_ids:
         labels = dict(
@@ -145,8 +151,11 @@ def resolve_identities(thread, posts):
                 thread_id=thread.pk, user_id__in=anonymous_ids
             ).values_list("user_id", "label")
         )
-    names = _full_names(named_ids)
-    return [_identity_for(post, thread, labels, names) for post in posts]
+    author_data = _author_data({p.author_id for p in posts})
+    return [
+        _identity_for(post, thread, labels, author_data)
+        for post in posts
+    ]
 
 
 def resolve_thread_identities(threads):
@@ -163,7 +172,8 @@ def resolve_thread_identities(threads):
             thread_id__in=anonymous_thread_ids
         ).values_list("thread_id", "user_id", "label"):
             labels_by_thread.setdefault(thread_id, {})[user_id] = label
-    names = _full_names({t.author_id for t in threads if not t.is_anonymous})
+    author_data = _author_data({t.author_id for t in threads})
     return [
-        _identity_for(t, t, labels_by_thread.get(t.pk, {}), names) for t in threads
+        _identity_for(t, t, labels_by_thread.get(t.pk, {}), author_data)
+        for t in threads
     ]

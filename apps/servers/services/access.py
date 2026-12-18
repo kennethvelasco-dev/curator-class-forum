@@ -36,11 +36,10 @@ def get_accessible_channels_for_user(user, server):
     - LEFT / REMOVED membership: no channels.
     - Membership in another server: no access to this server's channels.
     - Active Officer / President in an active server: all channels in that server.
-    - Active Student: default channels (Announcements, Calendar, Rules) plus
-      subject channels whose subject_code_normalized matches one of the
-      student's current approved MembershipSubject records (canonicalized and
-      Unicode case-folded). A student with no approved subjects sees only
-      default channels.
+    - Active Student: default channels (Announcements, Calendar, Rules),
+      generic forum channels, plus subject channels whose
+      subject_code_normalized matches one of the student's current approved
+      MembershipSubject records (canonicalized and Unicode case-folded).
 
     All authorization predicates (active membership, active server, role, and
     subject matching) are expressed as correlated database subqueries evaluated
@@ -53,7 +52,7 @@ def get_accessible_channels_for_user(user, server):
     if server is None:
         return Channel.objects.none()
 
-    base_qs = Channel.objects.filter(server=server)
+    base_qs = Channel.objects.filter(server=server, is_archived=False)
 
     # 1 & 2 & 3: Active membership in an active server checked at evaluation time
     # through a correlated Exists predicate across all channels (including defaults).
@@ -84,7 +83,9 @@ def get_accessible_channels_for_user(user, server):
         subject_code_normalized=OuterRef("subject_code_normalized"),
     ).exclude(subject_code_normalized__isnull=True)
 
-    default_channels_q = Q(channel_type__in=DEFAULT_CHANNEL_TYPES)
+    default_channels_q = Q(channel_type__in=DEFAULT_CHANNEL_TYPES) | Q(
+        channel_type=ChannelType.FORUM
+    )
     officer_president_q = Q(Exists(is_officer_or_president))
     student_subject_q = Q(
         channel_type=ChannelType.SUBJECT,

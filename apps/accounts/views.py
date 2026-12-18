@@ -34,7 +34,10 @@ from apps.accounts.tokens import (
 )
 from apps.servers.context import get_active_memberships, resolve_active_server
 from apps.servers.models import Membership, MembershipRole, MembershipStatus
-from apps.servers.permissions import is_active_president_of_server
+from apps.servers.permissions import (
+    can_view_server_member_list,
+    is_active_president_of_server,
+)
 from apps.servers.services.access import get_accessible_channels_for_user
 
 REGISTRATION_VERIFICATION_SESSION_KEY = "accounts.registration_verification"
@@ -159,6 +162,10 @@ def dashboard(request):
         if active_server is not None
         else False
     )
+    can_manage_subject_channels = can_view_server_member_list(
+        request.user,
+        active_server,
+    )
     return render(
         request,
         "accounts/dashboard.html",
@@ -168,6 +175,7 @@ def dashboard(request):
             "accessible_channels": accessible_channels,
             "has_active_president_membership": has_active_president_membership,
             "is_president_of_active": is_president_of_active,
+            "can_manage_subject_channels": can_manage_subject_channels,
         }
     )
 

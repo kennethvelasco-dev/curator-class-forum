@@ -10,6 +10,7 @@ from apps.discussions.anonymity.labels import is_valid_label
 
 ANONYMOUS_FALLBACK_NAME = "Anonymous"
 NAMED_FALLBACK_NAME = "Member"
+DELETED_ACCOUNT_NAME = "Deleted account"
 
 # Author-badge policy: a post gets the badge only when its author is the thread
 # starter and its anonymity mode matches the thread's mode. Suppressing the
@@ -50,13 +51,24 @@ def author_badge_applies(
     return True
 
 
-def build_identity(*, is_anonymous, alias_label, named_display_name, show_author_badge):
-    """Build the display identity from the persisted ``is_anonymous`` value.
+def build_identity(
+    *,
+    is_anonymous,
+    alias_label,
+    named_display_name,
+    show_author_badge,
+    author_is_active=True,
+):
+    """Build the display identity from persisted author and anonymity state.
 
-    An anonymous post never falls back to the real name: if its alias is
-    missing or malformed the literal text "Anonymous" is shown.
+    Inactive authors always show "Deleted account". Active anonymous posts
+    never fall back to the real name; a missing or malformed alias shows
+    "Anonymous".
     """
-    if is_anonymous:
+    if not author_is_active:
+        name = DELETED_ACCOUNT_NAME
+        show_author_badge = False
+    elif is_anonymous:
         name = alias_label if is_valid_label(alias_label) else ANONYMOUS_FALLBACK_NAME
     else:
         name = (named_display_name or "").strip() or NAMED_FALLBACK_NAME

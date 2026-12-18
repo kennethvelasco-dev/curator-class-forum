@@ -14,7 +14,7 @@ from django.views.decorators.cache import never_cache
 from django.views.decorators.http import require_http_methods
 
 from apps.accounts.decorators import verified_required
-from apps.channels.models import Channel
+from apps.channels.models import Channel, ChannelType
 from apps.discussions.anonymity.posting import (
     ServerPublicationRaceError,
     publish_post,
@@ -107,6 +107,12 @@ def create_thread(request, server_id, channel_id):
             except ServerPublicationRaceError:
                 raise Http404
 
+            if channel.channel_type == ChannelType.FORUM:
+                return redirect(
+                    "channels:forum",
+                    server_id=server.pk,
+                    channel_id=channel.pk,
+                )
             return redirect(
                 "channels:subject",
                 server_id=server.pk,

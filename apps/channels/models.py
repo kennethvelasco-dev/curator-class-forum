@@ -18,6 +18,7 @@ from apps.servers.subject_codes import (
 class ChannelType(models.TextChoices):
     ANNOUNCEMENTS = "announcements", "Announcements"
     CALENDAR = "calendar", "Calendar"
+    FORUM = "forum", "Forum"
     RULES = "rules", "Rules"
     SUBJECT = "subject", "Subject"
 
@@ -56,6 +57,7 @@ class Channel(models.Model):
         db_default="",
     )
     edit_version = models.PositiveIntegerField(default=1, db_default=1)
+    is_archived = models.BooleanField(default=False, db_default=False)
     channel_type = models.CharField(max_length=20, choices=ChannelType)
     subject_code = models.CharField(
         max_length=SUBJECT_CODE_MAX_LENGTH,
@@ -198,6 +200,7 @@ class Channel(models.Model):
                     channel_type__in=(
                         ChannelType.ANNOUNCEMENTS,
                         ChannelType.CALENDAR,
+                        ChannelType.FORUM,
                         ChannelType.RULES,
                         ChannelType.SUBJECT,
                     )

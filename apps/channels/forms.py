@@ -50,6 +50,34 @@ class SubjectChannelForm(forms.Form):
         except SubjectCodeError as exc:
             raise forms.ValidationError(str(exc)) from None
 
+
+class ForumChannelForm(forms.Form):
+    """Collect a generic forum channel name and slug."""
+
+    name = forms.CharField(
+        label="Channel name",
+        max_length=100,
+        strip=True,
+    )
+    slug = forms.SlugField(
+        label="Channel slug",
+        max_length=64,
+        allow_unicode=False,
+    )
+
+    def clean_slug(self):
+        return self.cleaned_data["slug"].lower()
+
+
+class ForumChannelEditForm(ForumChannelForm):
+    """Edit a generic forum channel with optimistic concurrency."""
+
+    edit_version = forms.IntegerField(
+        min_value=1,
+        widget=forms.HiddenInput,
+    )
+
+
 class SubjectChannelEditForm(forms.Form):
     """Edit subject channel details and professor contact information."""
 

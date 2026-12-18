@@ -891,6 +891,73 @@ class AccountDashboardTests(TestCase):
             f'href="{reverse("channels:subject", args=[server.pk, subject.pk])}"',
         )
 
+    def test_dashboard_shows_add_subject_channel_link_for_active_president(self):
+        user = self.create_user()
+        self.client.force_login(user)
+        server = Server.objects.create(name="CS 101", slug="cs-101")
+        Membership.objects.create(
+            user=user,
+            server=server,
+            role=MembershipRole.PRESIDENT,
+            status=MembershipStatus.ACTIVE,
+        )
+
+        response = self.client.get(reverse("accounts:dashboard"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(response.context["can_manage_subject_channels"])
+        self.assertContains(
+            response,
+            f'href="{reverse("channels:create_subject", args=[server.pk])}"',
+        )
+        self.assertContains(response, "Add Subject Channel")
+
+    def test_dashboard_hides_add_subject_channel_link_for_student(self):
+        user = self.create_user()
+        self.client.force_login(user)
+        server = Server.objects.create(name="CS 101", slug="cs-101")
+        Membership.objects.create(
+            user=user,
+            server=server,
+            role=MembershipRole.STUDENT,
+            status=MembershipStatus.ACTIVE,
+        )
+
+        response = self.client.get(reverse("accounts:dashboard"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.context["can_manage_subject_channels"])
+        self.assertNotContains(response, "Add Subject Channel")
+        self.assertNotContains(
+            response,
+            reverse("channels:create_subject", args=[server.pk]),
+        )
+
+    def test_dashboard_links_calendar_channel(self):
+        user = self.create_user()
+        self.client.force_login(user)
+        server = Server.objects.create(name="CS 101", slug="cs-101")
+        Membership.objects.create(
+            user=user,
+            server=server,
+            role=MembershipRole.STUDENT,
+            status=MembershipStatus.ACTIVE,
+        )
+        Channel.objects.create(
+            server=server,
+            name="Calendar",
+            slug="calendar",
+            channel_type=ChannelType.CALENDAR,
+        )
+
+        response = self.client.get(reverse("accounts:dashboard"))
+
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(
+            response,
+            f'href="{reverse("channels:calendar", args=[server.pk])}"',
+        )
+
     def test_dashboard_shows_join_review_link_to_active_president(self):
         user = self.create_user()
         self.client.force_login(user)

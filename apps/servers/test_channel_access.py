@@ -143,6 +143,20 @@ class ChannelAccessPolicyTests(TestCase):
         self.assertNotIn((ChannelType.SUBJECT, "cs101"), type_slugs)
         self.assertNotIn((ChannelType.SUBJECT, "math201"), type_slugs)
 
+    def test_student_sees_generic_forum_channel(self):
+        create_membership(self.student, self.server)
+        forum_channel = Channel.objects.create(
+            server=self.server,
+            name="General Discussion",
+            slug="general-discussion",
+            channel_type=ChannelType.FORUM,
+        )
+
+        channels = list(get_accessible_channels_for_user(self.student, self.server))
+
+        self.assertIn(forum_channel, channels)
+        self.assertTrue(user_can_access_channel(self.student, forum_channel))
+
     def test_student_with_no_subjects_cannot_access_subject_channel(self):
         create_membership(self.student, self.server)
         self.assertFalse(user_can_access_channel(self.student, self.subject_cs))

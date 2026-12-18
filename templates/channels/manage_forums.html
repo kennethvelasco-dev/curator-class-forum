@@ -1,0 +1,39 @@
+{% extends "base.html" %}
+
+{% block title %}Manage Forum Channels | Curator{% endblock %}
+
+{% block content %}
+<section class="subject-channel-page">
+    <div class="account-card subject-channel-card">
+        <p class="eyebrow">{{ server.name }}</p>
+        <h1>Manage Forum Channels</h1>
+
+        <p class="account-intro">
+            <a href="{% url 'channels:create_forum' server.pk %}">
+                Create Forum Channel
+            </a>
+        </p>
+
+        {% if forum_channels %}
+            <ul class="channel-list">
+                {% for channel in forum_channels %}
+                    <li>
+                        <a href="{% url 'channels:forum' server.pk channel.pk %}">
+                            {{ channel.name }}
+                        </a>
+                        <span class="muted">/{{ channel.slug }}</span>
+                        <a href="{% url 'channels:edit_forum' server.pk channel.pk %}">
+                            Edit
+                        </a>
+                        <a href="{% url 'channels:delete_forum' server.pk channel.pk %}">
+                            Delete
+                        </a>
+                    </li>
+                {% endfor %}
+            </ul>
+        {% else %}
+            <p class="muted">No forum channels have been created.</p>
+        {% endif %}
+    </div>
+</section>
+{% endblock %}
