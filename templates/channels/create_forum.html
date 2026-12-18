@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+
+{% block title %}Create Forum Channel | Curator{% endblock %}
+
+{% block content %}
+<section class="subject-channel-page">
+    <div class="account-card subject-channel-card">
+        <p class="eyebrow">{{ server.name }}</p>
+        <h1>Create Forum Channel</h1>
+
+        <form method="post" class="account-form">
+            {% csrf_token %}
+            {{ form.as_p }}
+            <button type="submit" class="button">Create Forum Channel</button>
+            <a href="{% url 'channels:manage_forums' server.pk %}">Cancel</a>
+        </form>
+    </div>
+</section>
+{% endblock %}

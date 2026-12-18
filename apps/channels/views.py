@@ -23,6 +23,8 @@ from apps.accounts.decorators import verified_required
 from apps.announcements.models import Announcement, CalendarEvent
 from apps.announcements.pagination import paginate_announcement_feed
 from apps.channels.forms import (
+    ForumChannelEditForm,
+    ForumChannelForm,
     SubjectChannelEditForm,
     SubjectChannelForm,
 )
@@ -358,30 +360,8 @@ def calendar_view(request, server_id):
     )
 
 
-@never_cache
-@verified_required
-@require_GET
-def subject_channel(request, server_id, channel_id):
-    """Display an accessible subject channel and professor details."""
-    server = get_object_or_404(
-        Server,
-        pk=server_id,
-        is_active=True,
-    )
-
-    channel = get_object_or_404(
-        Channel,
-        pk=channel_id,
-        server=server,
-        channel_type=ChannelType.SUBJECT,
-    )
-
-    if not request.user.is_active or not user_can_access_channel(
-        request.user,
-        channel,
-    ):
-        raise Http404
-
+def _thread_feed_context(request, channel):
+    """Build the display-safe thread feed for a discussion channel."""
     page_value = request.GET.get("page", "1")
     if not page_value.isascii() or not page_value.isdigit() or int(page_value) < 1:
         raise Http404
@@ -476,6 +456,38 @@ def subject_channel(request, server_id, channel_id):
             else ""
         ),
     }
+    return {
+        "thread_items": thread_items,
+        "pagination": pagination,
+        "snapshot_token": snapshot_token,
+    }
+
+
+@never_cache
+@verified_required
+@require_GET
+def subject_channel(request, server_id, channel_id):
+    """Display an accessible subject channel and professor details."""
+    server = get_object_or_404(
+        Server,
+        pk=server_id,
+        is_active=True,
+    )
+
+    channel = get_object_or_404(
+        Channel,
+        pk=channel_id,
+        server=server,
+        channel_type=ChannelType.SUBJECT,
+    )
+
+    if not request.user.is_active or not user_can_access_channel(
+        request.user,
+        channel,
+    ):
+        raise Http404
+
+    thread_context = _thread_feed_context(request, channel)
     announcements = (
         Announcement.objects.filter(
             subject_channel=channel,
@@ -492,8 +504,8 @@ def subject_channel(request, server_id, channel_id):
         page_param="announcement_page",
         cursor_param="announcement_cursor",
         preserved_params={
-            "page": page_number,
-            "snapshot": snapshot_token,
+            "page": thread_context["pagination"]["number"],
+            "snapshot": thread_context["snapshot_token"],
         },
     )
     announcement_pagination = {
@@ -510,10 +522,304 @@ def subject_channel(request, server_id, channel_id):
             "server": server,
             "channel": channel,
             "can_edit": can_view_server_member_list(request.user, server),
-            "thread_items": thread_items,
-            "pagination": pagination,
+            "thread_items": thread_context["thread_items"],
+            "pagination": thread_context["pagination"],
             "announcement_page": announcement_page,
             "announcement_pagination": announcement_pagination,
+        },
+    )
+
+
+@never_cache
+@verified_required
+@require_GET
+def forum_channel(request, server_id, channel_id):
+    """Display an accessible generic forum channel."""
+    server = get_object_or_404(
+        Server,
+        pk=server_id,
+        is_active=True,
+    )
+    channel = get_object_or_404(
+        Channel,
+        pk=channel_id,
+        server=server,
+        channel_type=ChannelType.FORUM,
+        is_archived=False,
+    )
+    if not request.user.is_active or not user_can_access_channel(
+        request.user,
+        channel,
+    ):
+        raise Http404
+
+    thread_context = _thread_feed_context(request, channel)
+    return render(
+        request,
+        "channels/forum.html",
+        {
+            "server": server,
+            "channel": channel,
+            "can_edit": can_view_server_member_list(request.user, server),
+            "thread_items": thread_context["thread_items"],
+            "pagination": thread_context["pagination"],
+        },
+    )
+
+
+@never_cache
+@verified_required
+@require_GET
+def manage_forum_channels(request, server_id):
+    """List generic forum channels managed by active Presidents and Officers."""
+    server = get_object_or_404(
+        Server,
+        pk=server_id,
+        is_active=True,
+    )
+    if not request.user.is_active or not can_view_server_member_list(
+        request.user,
+        server,
+    ):
+        raise Http404
+
+    forum_channels = Channel.objects.filter(
+        server=server,
+        channel_type=ChannelType.FORUM,
+        is_archived=False,
+    ).order_by("name", "pk")
+    return render(
+        request,
+        "channels/manage_forums.html",
+        {
+            "server": server,
+            "forum_channels": forum_channels,
+        },
+    )
+
+
+@never_cache
+@verified_required
+@require_http_methods(["GET", "POST"])
+def create_forum_channel(request, server_id):
+    """Create a generic forum channel for an active server."""
+    server = get_object_or_404(
+        Server,
+        pk=server_id,
+        is_active=True,
+    )
+    if not request.user.is_active or not can_view_server_member_list(
+        request.user,
+        server,
+    ):
+        raise Http404
+
+    form = ForumChannelForm(
+        request.POST if request.method == "POST" else None,
+    )
+    if request.method == "POST" and form.is_valid():
+        slug = form.cleaned_data["slug"]
+        try:
+            with transaction.atomic():
+                server = _lock_channel_management_access(
+                    request.user,
+                    server_id,
+                )
+                if Channel.objects.filter(
+                    server=server,
+                    slug=slug,
+                ).exists():
+                    form.add_error(
+                        "slug",
+                        "A channel with this slug already exists.",
+                    )
+                else:
+                    Channel.objects.create(
+                        server=server,
+                        name=form.cleaned_data["name"],
+                        slug=slug,
+                        channel_type=ChannelType.FORUM,
+                    )
+        except IntegrityError:
+            form.add_error(
+                "slug",
+                "A channel with this slug already exists.",
+            )
+        else:
+            if not form.errors:
+                messages.success(
+                    request,
+                    "Forum channel created successfully.",
+                )
+                return redirect(
+                    "channels:manage_forums",
+                    server_id=server.pk,
+                )
+
+    return render(
+        request,
+        "channels/create_forum.html",
+        {
+            "server": server,
+            "form": form,
+        },
+    )
+
+
+@never_cache
+@verified_required
+@require_http_methods(["GET", "POST"])
+def edit_forum_channel(request, server_id, channel_id):
+    """Edit a generic forum channel for an active server."""
+    server = get_object_or_404(
+        Server,
+        pk=server_id,
+        is_active=True,
+    )
+    channel = get_object_or_404(
+        Channel,
+        pk=channel_id,
+        server=server,
+        channel_type=ChannelType.FORUM,
+        is_archived=False,
+    )
+    if not request.user.is_active or not can_view_server_member_list(
+        request.user,
+        server,
+    ):
+        raise Http404
+
+    initial_data = {
+        "edit_version": channel.edit_version,
+        "name": channel.name,
+        "slug": channel.slug,
+    }
+    form = ForumChannelEditForm(
+        request.POST if request.method == "POST" else None,
+        initial=initial_data if request.method == "GET" else None,
+    )
+
+    if request.method == "POST" and form.is_valid():
+        slug = form.cleaned_data["slug"]
+        try:
+            with transaction.atomic():
+                server = _lock_channel_management_access(
+                    request.user,
+                    server_id,
+                )
+                channel = get_object_or_404(
+                    Channel.objects.select_for_update(),
+                    pk=channel_id,
+                    server=server,
+                    channel_type=ChannelType.FORUM,
+                    is_archived=False,
+                )
+                if channel.edit_version != form.cleaned_data["edit_version"]:
+                    form.add_error(
+                        None,
+                        "Another officer has updated this channel. "
+                        "Reload this page before saving your changes.",
+                    )
+                elif Channel.objects.filter(
+                    server=server,
+                    slug=slug,
+                ).exclude(pk=channel.pk).exists():
+                    form.add_error(
+                        "slug",
+                        "A channel with this slug already exists.",
+                    )
+                else:
+                    channel.name = form.cleaned_data["name"]
+                    channel.slug = slug
+                    channel.edit_version += 1
+                    channel.save(
+                        update_fields=[
+                            "name",
+                            "slug",
+                            "edit_version",
+                        ]
+                    )
+        except IntegrityError:
+            form.add_error(
+                "slug",
+                "A channel with this slug already exists.",
+            )
+        else:
+            if not form.errors:
+                messages.success(
+                    request,
+                    "Forum channel updated successfully.",
+                )
+                return redirect(
+                    "channels:forum",
+                    server_id=server.pk,
+                    channel_id=channel.pk,
+                )
+
+    return render(
+        request,
+        "channels/edit_forum.html",
+        {
+            "server": server,
+            "channel": channel,
+            "form": form,
+        },
+    )
+
+
+@never_cache
+@verified_required
+@require_http_methods(["GET", "POST"])
+def delete_forum_channel(request, server_id, channel_id):
+    """Archive a generic forum channel for an active server."""
+    server = get_object_or_404(
+        Server,
+        pk=server_id,
+        is_active=True,
+    )
+    channel = get_object_or_404(
+        Channel,
+        pk=channel_id,
+        server=server,
+        channel_type=ChannelType.FORUM,
+        is_archived=False,
+    )
+    if not request.user.is_active or not can_view_server_member_list(
+        request.user,
+        server,
+    ):
+        raise Http404
+
+    if request.method == "POST":
+        with transaction.atomic():
+            server = _lock_channel_management_access(
+                request.user,
+                server_id,
+            )
+            channel = get_object_or_404(
+                Channel.objects.select_for_update(),
+                pk=channel_id,
+                server=server,
+                channel_type=ChannelType.FORUM,
+                is_archived=False,
+            )
+            channel.is_archived = True
+            channel.save(update_fields=["is_archived"])
+        messages.success(
+            request,
+            "Forum channel archived successfully.",
+        )
+        return redirect(
+            "channels:manage_forums",
+            server_id=server.pk,
+        )
+
+    return render(
+        request,
+        "channels/delete_forum.html",
+        {
+            "server": server,
+            "channel": channel,
         },
     )
 

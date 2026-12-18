@@ -138,6 +138,18 @@ class BuildIdentityTests(SimpleTestCase):
         )
         self.assertEqual(identity.display_name, NAMED_FALLBACK_NAME)
 
+    def test_inactive_author_uses_deleted_account_label(self):
+        identity = build_identity(
+            is_anonymous=True,
+            alias_label="CSS-00042",
+            named_display_name="Real Name",
+            show_author_badge=True,
+            author_is_active=False,
+        )
+        self.assertEqual(identity.display_name, "Deleted account")
+        self.assertTrue(identity.is_anonymous)
+        self.assertFalse(identity.show_author_badge)
+
     def test_identity_exposes_only_three_safe_fields_and_is_frozen(self):
         names = {f.name for f in dataclasses.fields(PostIdentity)}
         self.assertEqual(names, {"display_name", "is_anonymous", "show_author_badge"})

@@ -87,61 +87,7 @@
         {% endif %}
     </section>
 
-    <a href="{% url 'channels:create_thread' server.pk channel.pk %}" class="button">
-        Start a Thread
-    </a>
-
-    <section class="thread-section">
-        <h2>Discussions</h2>
-
-        {% for item in thread_items %}
-        <article class="thread-card">
-            <h3>
-                <a href="{% url 'discussions:thread_detail' item.id %}">
-                    {{ item.title }}
-                </a>
-            </h3>
-
-            <p class="thread-author">
-                Posted by:
-                {% include "discussions/_identity.html" with identity=item.identity %}
-            </p>
-
-            <p class="thread-metadata">
-                <span class="reply-count-badge">
-                    {{ item.reply_count }} repl{{ item.reply_count|pluralize:"y,ies" }}
-                </span>
-                <time datetime="{{ item.last_activity|date:'c' }}">
-                    Last activity {{ item.last_activity|date:"M d, Y - h:i A" }}
-                </time>
-            </p>
-
-            <div class="thread-body">
-                {{ item.body|linebreaks }}
-            </div>
-        </article>
-        {% empty %}
-        <p class="muted">
-            No discussions yet. Be the first to start a thread!
-        </p>
-        {% endfor %}
-    </section>
-
-    {% if pagination.has_other_pages %}
-    <nav class="pagination" aria-label="Thread pagination">
-        {% if pagination.has_previous %}
-        <a href="{{ pagination.previous_url }}" rel="prev">Previous</a>
-        {% else %}
-        <span aria-disabled="true">Previous</span>
-        {% endif %}
-        <span>Page {{ pagination.number }}</span>
-        {% if pagination.has_next %}
-        <a href="{{ pagination.next_url }}" rel="next">Next</a>
-        {% else %}
-        <span aria-disabled="true">Next</span>
-        {% endif %}
-    </nav>
-    {% endif %}
+    {% include "channels/_thread_feed.html" %}
 
     <a href="{% url 'accounts:dashboard' %}">
         Back to Dashboard

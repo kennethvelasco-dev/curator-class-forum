@@ -76,6 +76,14 @@
                                         <a href="{% url 'announcements:feed' active_server.pk %}">
                                             {{ channel.name }}
                                         </a>
+                                    {% elif channel.channel_type == "calendar" %}
+                                        <a href="{% url 'channels:calendar' active_server.pk %}">
+                                            {{ channel.name }}
+                                        </a>
+                                    {% elif channel.channel_type == "forum" %}
+                                        <a href="{% url 'channels:forum' active_server.pk channel.pk %}">
+                                            {{ channel.name }}
+                                        </a>
                                     {% elif channel.channel_type == "subject" %}
                                         <a href="{% url 'channels:subject' active_server.pk channel.pk %}">
                                             {{ channel.name }}
@@ -93,6 +101,17 @@
                     {% else %}
                         <p class="muted">
                             No channels are currently available.
+                        </p>
+                    {% endif %}
+
+                    {% if can_manage_subject_channels %}
+                        <p class="account-intro">
+                            <a href="{% url 'channels:create_subject' active_server.pk %}">
+                                Add Subject Channel
+                            </a>
+                            · <a href="{% url 'channels:manage_forums' active_server.pk %}">
+                                Manage Forum Channels
+                            </a>
                         </p>
                     {% endif %}
                 </section>
