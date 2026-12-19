@@ -16,17 +16,23 @@ body {
 
 .site-header {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     gap: 0.75rem;
-    padding: 1.5rem clamp(1.5rem, 8vw, 8rem);
-    border-bottom: 1px solid #293b31;
+    min-height: 52px;
+    padding: 0.65rem 1.25rem;
+    border-bottom: 1px solid #40594c;
+    background: #101a15;
 }
 
 .brand {
     color: inherit;
-    font-size: 1.35rem;
+    font-size: 1.05rem;
     font-weight: 750;
     text-decoration: none;
+}
+
+.brand-caption {
+    font-size: 0.85rem;
 }
 
 .brand-caption,
@@ -572,8 +578,14 @@ h1 {
     margin: 0.5rem 0 0.75rem;
     padding: 0.55rem 0.65rem;
     box-sizing: border-box;
+    border: 0;
+    border-radius: 0.35rem;
+    background: #245c43;
+    color: #fff;
     text-align: center;
     font-size: 0.8125rem;
+    font-weight: 700;
+    cursor: pointer;
 }
 
 .server-channel-nav {
@@ -718,16 +730,107 @@ h1 {
     grid-template-columns: 240px minmax(0, 1fr) 300px;
 }
 
+.server-home-workspace-shell {
+    grid-template-columns: 240px minmax(0, 1fr) 300px;
+}
+
+.server-home-main {
+    min-width: 0;
+    background: #14221d;
+}
+
+.server-home-header {
+    padding: 1.1rem 1.35rem;
+    border-bottom: 1px solid #40594c;
+    background: #1b3228;
+}
+
+.server-home-header h1 {
+    margin: 0.35rem 0 0.15rem;
+    font-size: 1.45rem;
+}
+
+.server-home-section {
+    color: #98d7b5;
+    font-size: 0.9rem;
+    font-weight: 650;
+}
+
+.server-home-content {
+    display: grid;
+    gap: 1.5rem;
+    padding: 1.25rem 1.35rem;
+}
+
+.server-overview,
+.server-management-panel {
+    padding: 1rem;
+    border: 1px solid #40594c;
+    border-radius: 0.55rem;
+    background: #1e3329;
+}
+
+.server-overview h2,
+.server-management-panel h2,
+.server-section-heading h2 {
+    margin-top: 0;
+}
+
+.server-management-panel .role-management-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
+.server-management-panel .role-management-actions button,
+.server-management-panel .role-management-actions a {
+    border: 1px solid #40594c;
+    border-radius: 0.35rem;
+    background: transparent;
+    color: #98d7b5;
+    padding: 0.5rem 0.7rem;
+    font: inherit;
+    font-size: 0.85rem;
+    text-decoration: none;
+    cursor: pointer;
+}
+
+.server-announcement-rail {
+    max-height: calc(100vh - 70px);
+    overflow-y: auto;
+}
+
 .server-workspace-sidebar {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 1rem 0.75rem;
     background: #1a2e24;
     border-right: 1px solid #40594c;
+    color: #dbdee1;
 }
 
 .server-workspace-heading {
+    display: grid;
+    gap: 0.12rem;
+    padding: 0.35rem 0.5rem 0.75rem;
     background: #14221d;
     border: 1px solid #40594c;
     border-radius: 0.5rem;
     margin-bottom: 0.35rem;
+}
+
+.server-workspace-heading strong {
+    font-size: 1rem;
+}
+
+.server-workspace-heading span {
+    color: #a6b8ad;
+    font-size: 0.75rem;
+}
+
+.server-workspace-role {
+    text-transform: capitalize;
 }
 
 .nav-label {
@@ -743,6 +846,27 @@ h1 {
     display: flex;
     align-items: center;
     gap: 0.5rem;
+}
+
+.server-workspace-channels {
+    display: grid;
+    gap: 0.12rem;
+}
+
+.server-workspace-channels a,
+.server-workspace-members {
+    min-height: 32px;
+    padding: 0.5rem 0.55rem;
+    border-radius: 0.25rem;
+    color: #b5bac1;
+    font-size: 0.875rem;
+    text-decoration: none;
+}
+
+.server-workspace-channels a:hover,
+.server-workspace-members:hover {
+    background: #35373c;
+    color: #fff;
 }
 
 .server-workspace-channels a.active {
@@ -910,72 +1034,6 @@ h1 {
     text-transform: uppercase;
 }
 
-.server-workspace-sidebar {
-    display: flex;
-    flex-direction: column;
-    gap: 0.75rem;
-    padding: 1rem 0.75rem;
-    background: #202225;
-    color: #dbdee1;
-}
-
-.server-workspace-heading {
-    display: grid;
-    gap: 0.12rem;
-    padding: 0.35rem 0.5rem 0.75rem;
-    border-bottom: 1px solid #ffffff12;
-}
-
-.server-workspace-heading strong {
-    font-size: 1rem;
-}
-
-.server-workspace-heading span {
-    color: #b5bac1;
-    font-size: 0.75rem;
-}
-
-.server-workspace-role {
-    text-transform: capitalize;
-}
-
-.server-create-channel {
-    width: 100%;
-    min-height: 36px;
-    border: 0;
-    border-radius: 0.25rem;
-    background: #5865f2;
-    color: #fff;
-    font-size: 0.8125rem;
-    font-weight: 700;
-    cursor: pointer;
-}
-
-.server-workspace-channels {
-    display: grid;
-    gap: 0.12rem;
-}
-
-.server-workspace-channels a,
-.server-workspace-members {
-    min-height: 32px;
-    padding: 0.5rem 0.55rem;
-    border-radius: 0.25rem;
-    color: #b5bac1;
-    font-size: 0.875rem;
-    text-decoration: none;
-}
-
-.server-workspace-channels a:hover,
-.server-workspace-members:hover {
-    background: #35373c;
-    color: #fff;
-}
-
-.server-workspace-members {
-    margin-top: auto;
-}
-
 .server-workspace-main {
     min-width: 0;
     background: #313338;
@@ -1072,7 +1130,8 @@ h1 {
         grid-template-columns: 200px minmax(0, 1fr);
     }
 
-    .subject-workspace-shell {
+    .subject-workspace-shell,
+    .server-home-workspace-shell {
         grid-template-columns: 200px minmax(0, 1fr);
     }
 
@@ -1088,7 +1147,8 @@ h1 {
         grid-template-columns: 1fr;
     }
 
-    .subject-workspace-shell {
+    .subject-workspace-shell,
+    .server-home-workspace-shell {
         grid-template-columns: 1fr;
     }
 

@@ -1052,10 +1052,12 @@ class PresidentTransferViewTests(TestCase):
         )
         self.assertEqual(response.status_code, 404)
 
-    def test_dashboard_shows_transfer_link_for_active_president(self):
-        response = self.client.get(reverse("accounts:dashboard"))
+    def test_server_workspace_shows_transfer_link_for_active_president(self):
+        response = self.client.get(
+            reverse("servers:server_home", args=[self.server.pk])
+        )
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Transfer President title")
+        self.assertContains(response, "Transfer presidency")
 
 
 class TransferEligibleListFilterTests(TestCase):

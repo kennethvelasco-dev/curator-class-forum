@@ -16,6 +16,8 @@ from django.views.decorators.http import (
 )
 
 from apps.accounts.decorators import admin_required, verified_required
+from apps.announcements.models import Announcement
+from apps.channels.models import ChannelType
 from apps.servers.context import set_active_server
 from apps.servers.services.access import get_accessible_channels_for_user
 from apps.servers.forms import (
@@ -588,6 +590,15 @@ def server_home(request, server_id):
     server = membership.server
     set_active_server(request, server.pk)
     channels = get_accessible_channels_for_user(request.user, server)
+    accessible_subjects = channels.filter(channel_type=ChannelType.SUBJECT)
+    workspace_announcements = (
+        Announcement.objects.filter(
+            subject_channel__in=accessible_subjects,
+            subject_channel__server=server,
+        )
+        .select_related("author", "subject_channel")
+        .order_by("-created_at", "-pk")[:6]
+    )
     is_president = membership.role == MembershipRole.PRESIDENT
     is_officer = membership.role == MembershipRole.OFFICER
     can_manage_channels = is_president or is_officer
@@ -607,6 +618,7 @@ def server_home(request, server_id):
             "is_officer": is_officer,
             "can_manage_channels": can_manage_channels,
             "can_manage_members": can_manage_members,
+            "workspace_announcements": workspace_announcements,
         },
     )
 

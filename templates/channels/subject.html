@@ -36,7 +36,7 @@
             <article class="subject-thread">
                 <div class="subject-thread-meta">
                     {% include "discussions/_identity.html" with identity=item.identity %}
-                    <time datetime="{{ item.last_activity|date:'c' }}">{{ item.last_activity|date:"M d · h:i A" }}</time>
+                    <time datetime="{{ item.last_activity|date:'c' }}">Last activity {{ item.last_activity|date:"M d · h:i A" }}</time>
                 </div>
                 <h2>
                     <a href="{% url 'discussions:thread_detail' item.id %}">{{ item.title }}</a>
@@ -91,5 +91,5 @@
     </div>
 </aside>
 </div>
-<script src="{% static 'js/channel-modal.js' %}" defer></script>
+<script src="{% static 'js/channel-modal.js' %}?v=workspace-20261219" defer></script>
 {% endblock %}
