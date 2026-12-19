@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+
+{% block title %}Platform audit log | Curator{% endblock %}
+
+{% block content %}
+<section class="subject-page">
+    <p class="eyebrow">Platform administration</p>
+    <h1>Audit log</h1>
+    <p class="muted">Metadata-only review of moderation and platform administration events.</p>
+    <form method="get" class="account-form audit-filter-form">
+        <div class="form-field">
+            <label for="id_action">Action</label>
+            <select name="action" id="id_action">
+                <option value="">All actions</option>
+                {% for value, label in action_choices %}
+                <option value="{{ value }}"{% if action_filter == value %} selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </div>
+        <button type="submit" class="button">Filter</button>
+    </form>
+    {% include "moderation/_audit_entries.html" %}
+    <nav aria-label="Audit log pages">
+        {% if audit_page.has_previous %}
+        <a href="?page={{ audit_page.previous_page_number }}{% if action_filter %}&amp;action={{ action_filter }}{% endif %}">Newer entries</a>
+        {% endif %}
+        {% if audit_page.has_next %}
+        <a href="?page={{ audit_page.next_page_number }}{% if action_filter %}&amp;action={{ action_filter }}{% endif %}">Older entries</a>
+        {% endif %}
+    </nav>
+</section>
+{% endblock %}

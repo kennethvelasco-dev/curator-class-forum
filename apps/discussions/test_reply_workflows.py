@@ -2,7 +2,6 @@
 from uuid import uuid4
 
 from django.contrib.auth import get_user_model
-from django.core.exceptions import ValidationError
 from django.test import TestCase
 from django.urls import reverse
 
@@ -154,14 +153,15 @@ class ThreadReplyWorkflowTests(TestCase):
         self.assertContains(response, 'type="hidden"')
 
     def test_access_validation_failure_during_publish_returns_not_found(self):
-        with mock.patch(
-            "apps.discussions.views.publish_post",
-            side_effect=ValidationError("access revoked"),
-        ):
-            response = self.client.post(
-                self.url,
-                self.reply_data("Access revoked"),
-            )
+        # Revoke the member's access by deactivating their membership
+        membership = Membership.objects.get(user=self.member, server=self.server)
+        membership.status = MembershipStatus.LEFT
+        membership.save(update_fields=["status"])
+
+        response = self.client.post(
+            self.url,
+            self.reply_data("Access revoked"),
+        )
 
         self.assertEqual(response.status_code, 404)
         self.assertFalse(Reply.objects.filter(body="Access revoked").exists())

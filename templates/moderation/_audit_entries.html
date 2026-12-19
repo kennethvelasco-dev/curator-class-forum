@@ -1,0 +1,18 @@
+{% for entry in entries %}
+<article class="thread-card audit-entry">
+    <h2>{{ entry.action_label }}</h2>
+    <p><span class="audit-label">Actor:</span> {{ entry.actor_label }}</p>
+    {% if entry.scope_label %}
+    <p><span class="audit-label">Scope:</span> {{ entry.scope_label }}</p>
+    {% endif %}
+    {% if entry.target_label %}
+    <p><span class="audit-label">Target:</span> {{ entry.target_label }}</p>
+    {% endif %}
+    {% if entry.reason %}
+    <p><span class="audit-label">Reason:</span> {{ entry.reason }}</p>
+    {% endif %}
+    <p><span class="audit-label">Recorded:</span> {{ entry.recorded_at|date:"M d, Y - h:i A" }}</p>
+</article>
+{% empty %}
+<p class="muted">No audit entries have been recorded.</p>
+{% endfor %}

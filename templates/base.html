@@ -6,7 +6,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="description" content="Curator class forum">
     <title>{% block title %}Curator — Class Forum{% endblock %}</title>
-    <link rel="stylesheet" href="{% static 'css/site.css' %}">
+    <link rel="stylesheet" href="{% static 'css/site.css' %}?v=workspace-20261219">
 </head>
 <body>
     <header class="site-header">
@@ -15,6 +15,10 @@
         {% if user.is_authenticated %}
             <nav class="header-links">
                 <a class="account-nav" href="{% url 'accounts:dashboard' %}">My account</a>
+                {% if user.is_staff and user.is_active %}
+                    <a class="account-nav" href="{% url 'moderation:admin_audit_log' %}">Audit log</a>
+                    <a class="account-nav" href="{% url 'moderation:authority_report_dashboard' %}">Authority reports</a>
+                {% endif %}
                 {% if user.is_email_verified %}
                     <a class="account-nav" href="{% url 'notifications:inbox' %}">Notifications</a>
                     <div
@@ -120,6 +124,6 @@
     <main>
         {% block content %}{% endblock %}
     </main>
-    <script src="{% static 'js/site.js' %}" defer></script>
+    <script src="{% static 'js/site.js' %}?v=workspace-20261219" defer></script>
 </body>
 </html>

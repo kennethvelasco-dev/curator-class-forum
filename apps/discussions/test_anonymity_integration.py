@@ -243,6 +243,14 @@ class ResolveIdentitiesTests(TestCase):
         self.assertFalse(a1.show_author_badge)  # named thread, anonymous reply -> suppress
         self.assertTrue(a2.show_author_badge)   # named thread, named reply -> badge
 
+    def test_inactive_named_author_is_not_treated_as_deleted(self):
+        thread = make_thread(self.alice, channel=self.channel, anonymous=False)
+        type(self.alice).objects.filter(pk=self.alice.pk).update(is_active=False)
+
+        (identity,) = resolve_identities(thread, [thread])
+
+        self.assertEqual(identity.display_name, "Alice Starter")
+
     def test_two_queries_regardless_of_post_count(self):
         thread, replies = self.build(thread_anonymous=True)
         with self.assertNumQueries(2):

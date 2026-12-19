@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Report #{{ report.pk }}</h1>
+<p>Status: {{ report.status }}</p>
+<p>Server: {{ report.server.name }}</p>
+<p>{{ report.description }}</p>
+{% if report.status == "open" %}
+<form method="post">{% csrf_token %}{{ form.as_p }}<button type="submit">Resolve</button></form>
+{% else %}
+<p>Resolved by {{ report.resolved_by }} at {{ report.resolved_at }}: {{ report.resolution_note }}</p>
+{% endif %}
+{% if can_inspect %}
+<a href="{% url 'moderation:admin_server_channels' report.server.pk %}">Inspect server</a>
+{% endif %}
+{% endblock %}

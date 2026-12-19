@@ -1,5 +1,6 @@
 import io
 import tempfile
+from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import urlsplit
 
@@ -229,6 +230,106 @@ class JoinRequestViewTests(TestCase):
             "simulated persistence failure",
             status_code=503,
         )
+
+
+class JoinRequestUploadCutoffTests(TestCase):
+    """Tests for the PRIVATE_COR_UPLOADS_ENABLED upload cutoff control."""
+
+    def setUp(self):
+        self.storage_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.storage_dir.cleanup)
+        settings_override = override_settings(
+            PRIVATE_COR_STORAGE_ROOT=self.storage_dir.name,
+            PRIVATE_COR_UPLOADS_ENABLED=False,
+        )
+        settings_override.enable()
+        self.addCleanup(settings_override.disable)
+
+        self.student = self.create_user("student@example.com", full_name="Test Student")
+        self.server = self.create_server("Class A", "class-a")
+        self.submit_url = reverse("servers:join_request")
+
+    def create_user(self, email, **extra_fields):
+        return User.objects.create_user(
+            email=email,
+            password="StrongPassword1",
+            full_name=extra_fields.pop("full_name", "Test User"),
+            is_email_verified=True,
+            **extra_fields,
+        )
+
+    def create_server(self, name, slug):
+        return Server.objects.create(name=name, slug=slug)
+
+    def join_data(self, **overrides):
+        data = {
+            "server": str(self.server.pk),
+            "registered_name": self.student.full_name,
+            "student_number": "20240001",
+            "subject_entries": "CS 201 - 2-1\nMTH 101 - A",
+            "cor_file": make_upload(),
+        }
+        data.update(overrides)
+        return data
+
+    def test_uploads_disabled_rejects_join_request_submission(self):
+        self.client.force_login(self.student)
+
+        response = self.client.post(
+            self.submit_url,
+            self.join_data(cor_file=make_upload("not-a-pdf.txt")),
+        )
+
+        self.assertEqual(response.status_code, 503)
+        self.assertContains(
+            response,
+            "CoR uploads are temporarily disabled",
+            status_code=503,
+        )
+        self.assertEqual(JoinRequest.objects.count(), 0)
+        self.assertEqual(list(Path(self.storage_dir.name).iterdir()), [])
+
+    def test_uploads_disabled_allows_get_form(self):
+        self.client.force_login(self.student)
+
+        response = self.client.get(self.submit_url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertTemplateUsed(response, "servers/join_request_form.html")
+
+    def test_uploads_disabled_allows_authorized_cor_retrieval(self):
+        # Uploads disabled, but the active President can still retrieve a CoR.
+        storage = get_cor_storage()
+        key = save_cor(make_upload(), storage=storage)
+        request_obj = JoinRequest.objects.create(
+            user=self.student,
+            server=self.server,
+            student_number="20240001",
+            cor_file=key,
+        )
+        JoinRequestSubject.objects.create(
+            join_request=request_obj,
+            subject_code="CS 201 - 2-1",
+        )
+
+        president = self.create_user("president@example.com")
+        Membership.objects.create(
+            user=president,
+            server=self.server,
+            role=MembershipRole.PRESIDENT,
+            status=MembershipStatus.ACTIVE,
+        )
+        self.client.force_login(president)
+
+        cor_url = reverse(
+            "servers:join_request_cor",
+            args=(request_obj.pk,),
+        )
+        response = self.client.get(cor_url)
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Cache-Control"], "private, no-store")
+        self.assertEqual(b"".join(response.streaming_content), VALID_PDF)
 
 
 class JoinRequestPresidentViewTests(TestCase):

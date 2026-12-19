@@ -22,6 +22,9 @@ class AuditAction(models.TextChoices):
     HIDDEN = "hidden", "Content hidden"
     REMOVED = "removed", "Content removed"
     AUTHORSHIP_VIEWED = "authorship_viewed", "Authorship viewed"
+    ACCOUNT_DEACTIVATED = "account_deactivated", "Account deactivated"
+    ACCOUNT_RESTORED = "account_restored", "Account restored"
+    SERVER_DELETED = "server_deleted", "Server deleted"
 
 
 class ContentReport(models.Model):
@@ -50,6 +53,13 @@ class ContentReport(models.Model):
         blank=True,
     )
     reason = models.CharField(max_length=16, choices=ReportReason.choices)
+    description = models.TextField(
+        blank=True,
+        default="",
+        max_length=4000,
+        null=True,
+    )
+    is_archived = models.BooleanField(default=False, db_default=False)
     submission_key = models.UUIDField(default=uuid.uuid4)
     outcome = models.CharField(
         max_length=16,
@@ -82,6 +92,22 @@ class ContentReport(models.Model):
                 fields=("reporter", "submission_key"),
                 name="moderation_report_submission_unique",
             ),
+            models.UniqueConstraint(
+                fields=("reporter", "thread"),
+                condition=models.Q(
+                    thread__isnull=False,
+                    is_archived=False,
+                ),
+                name="moderation_report_reporter_thread_unique",
+            ),
+            models.UniqueConstraint(
+                fields=("reporter", "reply"),
+                condition=models.Q(
+                    reply__isnull=False,
+                    is_archived=False,
+                ),
+                name="moderation_report_reporter_reply_unique",
+            ),
             models.CheckConstraint(
                 condition=(
                     models.Q(
@@ -107,6 +133,11 @@ class ContentReport(models.Model):
         return f"Content report #{self.pk}"
 
 
+class AbuseOfAuthorityReportStatus(models.TextChoices):
+    OPEN = "open", "Open"
+    RESOLVED = "resolved", "Resolved"
+
+
 class AbuseOfAuthorityReport(models.Model):
     server = models.ForeignKey(
         "servers.Server",
@@ -121,6 +152,21 @@ class AbuseOfAuthorityReport(models.Model):
     description = models.TextField()
     submission_key = models.UUIDField(default=uuid.uuid4)
     created_at = models.DateTimeField(auto_now_add=True)
+    status = models.CharField(
+        max_length=16,
+        choices=AbuseOfAuthorityReportStatus.choices,
+        default=AbuseOfAuthorityReportStatus.OPEN,
+        db_default="open",
+    )
+    resolved_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        related_name="resolved_abuse_of_authority_reports",
+        null=True,
+        blank=True,
+    )
+    resolved_at = models.DateTimeField(null=True, blank=True)
+    resolution_note = models.TextField(blank=True, default="", db_default="")
 
     class Meta:
         ordering = ("created_at", "pk")
@@ -128,6 +174,28 @@ class AbuseOfAuthorityReport(models.Model):
             models.UniqueConstraint(
                 fields=("reporter", "submission_key"),
                 name="authority_report_submission_unique",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(
+                        status="open",
+                        resolved_by__isnull=True,
+                        resolved_at__isnull=True,
+                        resolution_note="",
+                    )
+                    | models.Q(
+                        status="resolved",
+                        resolved_at__isnull=False,
+                    )
+                ),
+                name="authority_report_lifecycle_consistent",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    models.Q(status="open")
+                    | ~models.Q(resolution_note="")
+                ),
+                name="authority_report_resolution_note_required",
             ),
         ]
 
@@ -138,8 +206,10 @@ class AbuseOfAuthorityReport(models.Model):
 class ModerationAuditLog(models.Model):
     server = models.ForeignKey(
         "servers.Server",
-        on_delete=models.CASCADE,
+        on_delete=models.SET_NULL,
         related_name="moderation_audit_logs",
+        null=True,
+        blank=True,
     )
     actor = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -181,11 +251,27 @@ class ModerationAuditLog(models.Model):
 
     class Meta:
         ordering = ("created_at", "pk")
+        indexes = [
+            models.Index(fields=["-created_at", "-id"], name="mod_audit_chrono_desc"),
+            models.Index(fields=["server", "-created_at", "-id"], name="mod_audit_server_chrono"),
+            models.Index(fields=["action", "-created_at", "-id"], name="mod_audit_action_chrono"),
+        ]
         constraints = [
             models.CheckConstraint(
                 condition=(
                     models.Q(thread__isnull=False, reply__isnull=True)
                     | models.Q(thread__isnull=True, reply__isnull=False)
+                    | (
+                        models.Q(
+                            action__in=(
+                                AuditAction.ACCOUNT_DEACTIVATED,
+                                AuditAction.ACCOUNT_RESTORED,
+                                AuditAction.SERVER_DELETED,
+                            ),
+                            thread__isnull=True,
+                            reply__isnull=True,
+                        )
+                    )
                 ),
                 name="moderation_audit_one_target",
             ),
@@ -203,6 +289,19 @@ class ModerationAuditLog(models.Model):
                                 AuditAction.REMOVED,
                             ),
                             report__isnull=False,
+                        )
+                    )
+                    | (
+                        models.Q(
+                            action__in=(
+                                AuditAction.ACCOUNT_DEACTIVATED,
+                                AuditAction.ACCOUNT_RESTORED,
+                                AuditAction.SERVER_DELETED,
+                            ),
+                            thread__isnull=True,
+                            reply__isnull=True,
+                            report__isnull=True,
+                            authority_report__isnull=True,
                         )
                     )
                 ),

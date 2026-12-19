@@ -1,14 +1,39 @@
+# Curator Class Forum — Render Blueprint (free-tier compatible).
+#
+# IMPORTANT — existing service vs Blueprint:
+# The production service `curator-class-forum` was created in the Render Dashboard
+# and is already connected to GitHub. Dashboard settings control the live service
+# until a Blueprint sync is explicitly applied. Treat this file as the
+# repository-documented intended configuration, not as proof that every field is
+# already active on the live service.
+#
+# Free-tier constraints verified against Render docs (accessed December 2026):
+# - Pre-deploy commands require a paid instance type
+#   (https://render.com/docs/deploys#pre-deploy-command).
+# - Free web services cannot send outbound SMTP on ports 25, 465, or 587
+#   (https://render.com/docs/free).
+# - Free web services spin down after ~15 minutes idle; no Shell / one-off jobs.
+# - Free web service filesystem is ephemeral (no persistent disk).
+#
+# Database migrations are NOT run by Render on Free:
+# Apply them manually against Supabase PostgreSQL using the procedure in
+# docs/production-deployment-runbook.md (backup → plan → rehearse → migrate).
+#
+# Region is selected when the service is created and cannot be changed later.
+# Keep the service region close to the Supabase project region (Singapore if
+# that matches the existing service). Uncomment `region` only when using
+# Blueprint to create a new service; do not force a region change on the
+# existing dashboard service.
 services:
   - type: web
     name: curator-class-forum
     runtime: python
+    plan: free
+    # region: singapore
     buildCommand: pip install -r requirements.txt && python manage.py collectstatic --noinput
-    preDeployCommand: >-
-      test -n "$POSTGRES_SSLROOTCERT" &&
-      test -s "$POSTGRES_SSLROOTCERT" &&
-      grep -q -- "-----BEGIN CERTIFICATE-----" "$POSTGRES_SSLROOTCERT" &&
-      python manage.py migrate --noinput
-    startCommand: gunicorn --bind 0.0.0.0:$PORT --timeout 150 config.wsgi:application
+    # Conservative process model for Free (0.1 CPU / 512 MB):
+    # one worker, a few threads, 150s timeout (matches prior project guidance).
+    startCommand: gunicorn --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 150 config.wsgi:application
     envVars:
       - key: PYTHON_VERSION
         value: "3.14.10"
@@ -24,8 +49,11 @@ services:
         value: /etc/secrets/supabase-postgres-ca.pem
       - key: POSTGRES_SSLMODE
         value: verify-full
+      # Do not force supabase_s3 via Blueprint until the legacy CoR filesystem
+      # audit is complete and the migration decision is approved. Preserve the
+      # existing Dashboard value so current CoR access is not broken prematurely.
       - key: PRIVATE_COR_STORAGE_BACKEND
-        value: supabase_s3
+        sync: false
       - key: SUPABASE_COR_BUCKET
         sync: false
       - key: SUPABASE_S3_ENDPOINT
@@ -46,8 +74,13 @@ services:
         value: django.core.mail.backends.smtp.EmailBackend
       - key: EMAIL_HOST
         sync: false
+      # Free Render blocks outbound SMTP on ports 25, 465, and 587
+      # (https://render.com/docs/free). Do not hardcode a substitute port here.
+      # Set EMAIL_PORT in the Dashboard to a value your existing provider supports
+      # (some relays offer 2525) or keep the current verified value until a real
+      # inbox receipt confirms delivery.
       - key: EMAIL_PORT
-        value: "587"
+        sync: false
       - key: EMAIL_HOST_USER
         sync: false
       - key: EMAIL_HOST_PASSWORD

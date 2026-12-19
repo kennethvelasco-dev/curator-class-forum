@@ -2,8 +2,9 @@
 
 import logging
 
+from django.conf import settings
 from django.contrib import messages
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import DatabaseError
 from django.http import FileResponse, Http404, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -15,7 +16,10 @@ from django.views.decorators.http import (
 )
 
 from apps.accounts.decorators import admin_required, verified_required
+from apps.announcements.models import Announcement
+from apps.channels.models import ChannelType
 from apps.servers.context import set_active_server
+from apps.servers.services.access import get_accessible_channels_for_user
 from apps.servers.forms import (
     JoinRequestDecisionForm,
     JoinRequestForm,
@@ -39,6 +43,7 @@ from apps.servers.permissions import (
     can_view_server_member_list,
     is_active_president_of_server,
 )
+from apps.servers.services.server_deletion import delete_server
 from apps.servers.services.server_requests import (
     create_join_request,
     create_server_request,
@@ -152,6 +157,14 @@ def server_request(request):
     if request.method == "GET":
         return _render_server_request(request, ServerRequestForm())
 
+    if not getattr(settings, "PRIVATE_COR_UPLOADS_ENABLED", True):
+        messages.error(
+            request,
+            "CoR uploads are temporarily disabled",
+        )
+        form = ServerRequestForm()
+        return _render_server_request(request, form, status=503)
+
     form = ServerRequestForm(request.POST, request.FILES)
     if not form.is_valid():
         return _render_server_request(request, form)
@@ -226,6 +239,14 @@ def join_request(request):
     """Accept a verified student's private CoR-backed join request."""
     if request.method == "GET":
         return _render_join_request(request, JoinRequestForm(request=request))
+
+    if not getattr(settings, "PRIVATE_COR_UPLOADS_ENABLED", True):
+        messages.error(
+            request,
+            "CoR uploads are temporarily disabled",
+        )
+        form = JoinRequestForm(request=request)
+        return _render_join_request(request, form, status=503)
 
     form = JoinRequestForm(request.POST, request.FILES, request=request)
     if not form.is_valid():
@@ -384,10 +405,13 @@ def decide_join_request_view(request, request_id):
     return redirect("servers:join_request_queue")
 
 
-@verified_required
 @require_http_methods(["GET"])
 def join_request_cor(request, request_id):
-    """Serve a pending join request's CoR to its active President."""
+    """Serve a pending join request's CoR to its verified active President."""
+    if not request.user.is_authenticated:
+        return HttpResponse(status=403)
+    if not request.user.is_email_verified:
+        return HttpResponse(status=403)
     request_obj = get_object_or_404(
         JoinRequest,
         pk=request_id,
@@ -500,10 +524,15 @@ def decide_server_request_view(request, request_id):
     return redirect("servers:admin_server_request_queue")
 
 
-@admin_required
 @require_http_methods(["GET"])
 def server_request_cor(request, request_id):
-    """Serve a pending request's CoR only to active platform staff."""
+    """Serve a pending request's CoR only to verified platform staff."""
+    if not request.user.is_authenticated:
+        return HttpResponse(status=403)
+    if not request.user.is_email_verified:
+        return HttpResponse(status=403)
+    if not (request.user.is_active and request.user.is_staff):
+        return HttpResponse(status=403)
     request_obj = get_object_or_404(
         ServerRequest,
         pk=request_id,
@@ -531,12 +560,67 @@ def switch_server(request):
 
     if set_active_server(request, form.cleaned_data["server_id"]):
         messages.success(request, "Server context updated.")
+        return redirect("servers:server_home", server_id=form.cleaned_data["server_id"])
     else:
         messages.error(
             request,
             "You do not have an active membership in that server.",
         )
     return redirect("accounts:dashboard")
+
+
+@never_cache
+@verified_required
+@require_GET
+def server_home(request, server_id):
+    """Display the dedicated space for one class server."""
+    membership = (
+        Membership.objects.select_related("server")
+        .filter(
+            user=request.user,
+            server_id=server_id,
+            status=MembershipStatus.ACTIVE,
+            server__is_active=True,
+        )
+        .first()
+    )
+    if membership is None:
+        raise Http404
+
+    server = membership.server
+    set_active_server(request, server.pk)
+    channels = get_accessible_channels_for_user(request.user, server)
+    accessible_subjects = channels.filter(channel_type=ChannelType.SUBJECT)
+    workspace_announcements = (
+        Announcement.objects.filter(
+            subject_channel__in=accessible_subjects,
+            subject_channel__server=server,
+        )
+        .select_related("author", "subject_channel")
+        .order_by("-created_at", "-pk")[:6]
+    )
+    is_president = membership.role == MembershipRole.PRESIDENT
+    is_officer = membership.role == MembershipRole.OFFICER
+    can_manage_channels = is_president or is_officer
+    can_manage_members = is_president
+
+    return render(
+        request,
+        "servers/server_home.html",
+        {
+            "server": server,
+            "membership": membership,
+            "channels": channels,
+            "subject_channels": channels.filter(
+                channel_type="subject"
+            ).order_by("name"),
+            "is_president": is_president,
+            "is_officer": is_officer,
+            "can_manage_channels": can_manage_channels,
+            "can_manage_members": can_manage_members,
+            "workspace_announcements": workspace_announcements,
+        },
+    )
 
 
 @never_cache
@@ -739,3 +823,66 @@ def transfer_presidency_view(request, server_id):
         "President title transferred successfully. You are now a student in this server.",
     )
     return redirect("accounts:dashboard")
+
+
+@never_cache
+@admin_required
+@require_http_methods(["GET", "POST"])
+def admin_delete_server(request, server_id):
+    """Platform Admin view to logically delete a server.
+
+    GET shows a confirmation page. POST removes the server from active use,
+    revokes active memberships, and preserves historical content and audit logs.
+    """
+    server = get_object_or_404(Server, pk=server_id)
+
+    if request.method == "POST":
+        reason = request.POST.get("reason", "").strip()
+        if not reason:
+            return render(
+                request,
+                "servers/admin_delete_server.html",
+                {
+                    "server": server,
+                    "error": "A reason is required to delete a server.",
+                },
+                status=400,
+            )
+
+        try:
+            delete_server(
+                server_id=server.pk,
+                actor=request.user,
+                reason=reason,
+            )
+        except ValidationError as exc:
+            return render(
+                request,
+                "servers/admin_delete_server.html",
+                {
+                    "server": server,
+                    "error": str(exc),
+                },
+                status=400,
+            )
+        except PermissionDenied as exc:
+            return render(
+                request,
+                "servers/admin_delete_server.html",
+                {
+                    "server": server,
+                    "error": str(exc),
+                },
+                status=403,
+            )
+
+        from django.contrib import messages
+
+        messages.success(request, f"Server '{server.name}' was deleted.")
+        return redirect("servers:admin_server_request_queue")
+
+    return render(
+        request,
+        "servers/admin_delete_server.html",
+        {"server": server},
+    )

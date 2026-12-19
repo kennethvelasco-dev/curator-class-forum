@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+
+{% block title %}Account management — Curator{% endblock %}
+
+{% block content %}
+<section class="account-page">
+    <div class="account-card">
+        <p class="eyebrow">Platform administration</p>
+        <h1>Account management</h1>
+
+        {% if messages %}
+            {% for message in messages %}
+                <p class="account-intro" role="status">{{ message }}</p>
+            {% endfor %}
+        {% endif %}
+
+        {% if error %}
+            <p class="account-intro" style="color: var(--color-error);">{{ error }}</p>
+        {% endif %}
+
+        <table class="account-table">
+            <thead>
+                <tr>
+                    <th>Email</th>
+                    <th>Full name</th>
+                    <th>Status</th>
+                    <th>Staff</th>
+                    <th>Action</th>
+                </tr>
+            </thead>
+            <tbody>
+                {% for user in users %}
+                <tr>
+                    <td>{{ user.email }}</td>
+                    <td>{{ user.full_name }}</td>
+                    <td>
+                        <span class="status-badge {% if user.is_active %}active{% else %}inactive{% endif %}">
+                            {{ user.is_active|yesno:"Active,Deactivated" }}
+                        </span>
+                    </td>
+                    <td>{{ user.is_staff|yesno:"Yes,No" }}</td>
+                    <td>
+                        <form method="post" action="{% url 'accounts:admin_account_management' %}" class="account-form" style="display:inline;">
+                            {% csrf_token %}
+                            <input type="hidden" name="target_user_id" value="{{ user.pk }}">
+                            <input type="text" name="reason" required maxlength="255"
+                                   placeholder="Reason"
+                                   aria-label="Reason for {{ user.is_active|yesno:'deactivation,restoration' }}"
+                                   style="max-width: 14rem;">
+                            {% if user.is_active %}
+                                <input type="hidden" name="action" value="deactivate">
+                                <button class="button button--danger" type="submit" onclick="return confirm('Deactivate this account? This will terminate their active session.')">Deactivate</button>
+                            {% else %}
+                                <input type="hidden" name="action" value="restore">
+                                <button class="button button--success" type="submit">Restore</button>
+                            {% endif %}
+                        </form>
+                    </td>
+                </tr>
+                {% empty %}
+                <tr>
+                    <td colspan="5">No accounts found.</td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+</section>
+{% endblock %}

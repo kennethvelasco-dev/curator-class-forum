@@ -1,0 +1,90 @@
+{% extends "base.html" %}
+{% load static %}
+
+{% block title %}{{ server.name }} — Curator{% endblock %}
+
+{% block content %}
+<div class="server-workspace-shell server-home-workspace-shell">
+{% include "servers/_server_workspace.html" %}
+<main class="server-home-main">
+    <header class="server-home-header">
+        <p class="eyebrow">Server workspace</p>
+        <h1>{{ server.name }}</h1>
+        {% if server.section %}<p class="server-home-section">{{ server.section }}</p>{% endif %}
+    </header>
+
+    <div class="server-home-content">
+        <section class="server-overview">
+            <h2>About</h2>
+            {% if server.description %}
+                <p>{{ server.description }}</p>
+            {% else %}
+                <p class="muted">No server description has been added.</p>
+            {% endif %}
+        </section>
+
+        <section class="server-subject-grid" aria-labelledby="subjects-heading">
+            <div class="server-section-heading">
+                <h2 id="subjects-heading">Subjects</h2>
+                {% if can_manage_channels %}
+                    <button class="button button-secondary" type="button" data-channel-modal-open>Add subject</button>
+                {% endif %}
+            </div>
+
+            {% if subject_channels %}
+                <div class="subject-card-list">
+                    {% for channel in subject_channels %}
+                        <a class="subject-card" href="{% url 'channels:subject' server.pk channel.pk %}">
+                            <strong>{{ channel.subject_code|default:channel.slug }}</strong>
+                            <span>{{ channel.name }}</span>
+                        </a>
+                    {% endfor %}
+                </div>
+            {% else %}
+                <p class="muted">No subject channels have been added.</p>
+            {% endif %}
+        </section>
+
+        {% if is_president or is_officer %}
+            <section class="server-management-panel" aria-labelledby="management-heading">
+                <h2 id="management-heading">{% if is_president %}President tools{% else %}Officer tools{% endif %}</h2>
+                <div class="role-management-actions">
+                    {% if can_manage_channels %}
+                        <button type="button" data-channel-modal-open>Create subject channel</button>
+                        <a href="{% url 'announcements:create' server.pk %}">Create announcement</a>
+                    {% endif %}
+                    {% if can_manage_members %}
+                        <a href="{% url 'servers:server_member_list' server.pk %}">Manage members</a>
+                        <a href="{% url 'servers:transfer_presidency' server.pk %}">Transfer presidency</a>
+                    {% endif %}
+                </div>
+            </section>
+        {% endif %}
+    </div>
+</main>
+
+<aside class="subject-announcement-rail server-announcement-rail" aria-label="Server announcements">
+    <div class="subject-announcement-rail-header">
+        <h2>Announcements</h2>
+        <a href="{% url 'announcements:feed' server.pk %}">See all</a>
+    </div>
+    <div class="subject-announcement-rail-body">
+        {% for announcement in workspace_announcements %}
+            <article class="subject-announcement-card">
+                {% if announcement.tag %}<span class="subject-announcement-tag">{{ announcement.get_tag_display }}</span>{% endif %}
+                <h3>{{ announcement.title }}</h3>
+                <p>{{ announcement.body|truncatewords:24 }}</p>
+                {% if announcement.subject_channel %}
+                    <a href="{% url 'channels:subject' server.pk announcement.subject_channel_id %}">
+                        {{ announcement.subject_channel.slug }}
+                    </a>
+                {% endif %}
+            </article>
+        {% empty %}
+            <p class="muted">No announcements are available.</p>
+        {% endfor %}
+    </div>
+</aside>
+</div>
+<script src="{% static 'js/channel-modal.js' %}?v=workspace-20261219" defer></script>
+{% endblock %}

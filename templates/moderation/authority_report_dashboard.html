@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>Authority Reports</h1>
+<table>
+{% for r in page.object_list %}
+<tr><td>{{ r.pk }}</td><td>{{ r.server.name }}</td><td>{{ r.status }}</td><td><a href="{% url 'moderation:authority_report_detail' r.pk %}">Detail</a></td></tr>
+{% endfor %}
+</table>
+{% if page.has_previous %}<a href="?page={{ page.previous_page_number }}">Prev</a>{% endif %}
+{% if page.has_next %}<a href="?page={{ page.next_page_number }}">Next</a>{% endif %}
+{% endblock %}

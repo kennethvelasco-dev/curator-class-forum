@@ -83,3 +83,10 @@ DATABASES = {
         },
     }
 }
+
+# Test database connections are restricted to localhost (validated above), so
+# SSL is disabled for the local test database. POSTGRES_SSLMODE is
+# intentionally not inherited here: it is required for remote Supabase/
+# production connections and must not weaken production security. Production
+# uses config.settings, not config.settings_test, so this cannot affect it.
+DATABASES["default"].setdefault("OPTIONS", {})["sslmode"] = "disable"

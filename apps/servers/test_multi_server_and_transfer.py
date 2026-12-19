@@ -184,6 +184,25 @@ class ServerContextTests(TestCase):
             self.server_b.pk,
         )
 
+    def test_dedicated_server_view_is_available_to_active_member(self):
+        response = self.client.get(
+            reverse("servers:server_home", args=[self.server_b.pk])
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, self.server_b.name)
+        self.assertEqual(
+            self.client.session[ACTIVE_SERVER_SESSION_KEY],
+            self.server_b.pk,
+        )
+
+    def test_dedicated_server_view_denies_non_member(self):
+        outsider = create_verified_user(email="outsider@example.com")
+        self.client.force_login(outsider)
+        response = self.client.get(
+            reverse("servers:server_home", args=[self.server_b.pk])
+        )
+        self.assertEqual(response.status_code, 404)
+
     def test_switch_server_view_unauthorized_preserves_prior_selection(self):
         self.client.post(
             reverse("servers:switch_server"),
@@ -1033,10 +1052,12 @@ class PresidentTransferViewTests(TestCase):
         )
         self.assertEqual(response.status_code, 404)
 
-    def test_dashboard_shows_transfer_link_for_active_president(self):
-        response = self.client.get(reverse("accounts:dashboard"))
+    def test_server_workspace_shows_transfer_link_for_active_president(self):
+        response = self.client.get(
+            reverse("servers:server_home", args=[self.server.pk])
+        )
         self.assertEqual(response.status_code, 200)
-        self.assertContains(response, "Transfer President title")
+        self.assertContains(response, "Transfer presidency")
 
 
 class TransferEligibleListFilterTests(TestCase):

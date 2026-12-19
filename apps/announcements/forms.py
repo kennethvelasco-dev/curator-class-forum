@@ -23,7 +23,8 @@ class AnnouncementForm(forms.ModelForm):
 
     subject_channel = forms.ModelChoiceField(
         queryset=Channel.objects.none(),
-        label="Subject",
+        label="Subject tag",
+        help_text="Choose the subject channel this announcement belongs to.",
     )
 
     class Meta:

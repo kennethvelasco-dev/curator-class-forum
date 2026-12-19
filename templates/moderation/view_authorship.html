@@ -1,24 +1,29 @@
 {% extends "base.html" %}
 
-{% block title %}Authorship view | Curator{% endblock %}
+{% block title %}View authorship | Curator{% endblock %}
 
 {% block content %}
 <section class="subject-page">
     <p class="eyebrow">{{ server.name }}</p>
+    <h1>Authorship inspection</h1>
     {% if view_recorded %}
-    <h1>Authorship view recorded</h1>
-    <p><strong>Author:</strong> {{ identity.name }}</p>
-    <p><strong>Section:</strong> {{ identity.section|default:"Not provided" }}</p>
+    <p class="status-success">Authorship view recorded. The author has been notified.</p>
+    <dl class="identity-reveal">
+        <dt>Full name</dt>
+        <dd>{{ identity.name }}</dd>
+        <dt>Section</dt>
+        <dd>{{ identity.section|default:"Not provided" }}</dd>
+    </dl>
+    <p><a href="{% url 'moderation:report_queue' server.pk %}">Back to reported content</a></p>
     {% else %}
-    <h1>View anonymous authorship</h1>
     <p>State the reason for this access. The author will be notified and this view will be audited.</p>
-    <form method="post" class="account-form">
+    <form method="post" class="account-form" id="authorship-view-form" novalidate>
         {% csrf_token %}
         {% for error in form.non_field_errors %}
         <p class="form-error">{{ error }}</p>
         {% endfor %}
         {% for hidden in form.hidden_fields %}{{ hidden }}{% endfor %}
-        {% for field in form %}
+        {% for field in form.visible_fields %}
         <div class="form-field">
             {{ field.label_tag }}
             {{ field }}
@@ -27,6 +32,50 @@
         {% endfor %}
         <button type="submit" class="button">Record and view authorship</button>
     </form>
+    <script>
+    (function () {
+        var form = document.getElementById("authorship-view-form");
+        if (!form) return;
+        var reason = form.querySelector('[name="reason"]');
+        if (!reason) return;
+        var reasonError = document.getElementById("authorship-reason-error");
+        if (!reasonError) {
+            reasonError = document.createElement("p");
+            reasonError.id = "authorship-reason-error";
+            reasonError.className = "form-error";
+            reason.parentNode.appendChild(reasonError);
+        }
+        function setInvalid(invalid, message) {
+            if (invalid) {
+                reason.setAttribute("aria-invalid", "true");
+                reason.setAttribute("aria-describedby", "authorship-reason-error");
+                reasonError.textContent = message;
+                reasonError.hidden = false;
+            } else {
+                reason.removeAttribute("aria-invalid");
+                reason.removeAttribute("aria-describedby");
+                reasonError.textContent = "";
+                reasonError.hidden = true;
+            }
+        }
+        form.addEventListener("submit", function (event) {
+            var value = (reason.value || "").replace(/^\s+|\s+$/g, "");
+            if (!value) {
+                event.preventDefault();
+                setInvalid(true, "A non-empty justification is required.");
+                reason.focus();
+            } else {
+                setInvalid(false, "");
+            }
+        });
+        reason.addEventListener("input", function () {
+            var value = (reason.value || "").replace(/^\s+|\s+$/g, "");
+            if (value) {
+                setInvalid(false, "");
+            }
+        });
+    })();
+    </script>
     {% endif %}
 </section>
 {% endblock %}

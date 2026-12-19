@@ -1,12 +1,16 @@
 import io
 from datetime import datetime, timezone as datetime_timezone
+from concurrent.futures import ThreadPoolExecutor
+from queue import Queue
+from time import monotonic, sleep
+from unittest import skipUnless
 from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.core.files.uploadedfile import SimpleUploadedFile
-from django.db import IntegrityError
-from django.test import TestCase
+from django.db import IntegrityError, connection, connections, transaction
+from django.test import TestCase, TransactionTestCase
 from pypdf import PdfWriter
 
 from apps.servers.models import (
@@ -271,6 +275,42 @@ class JoinRequestServiceTests(TestCase):
             ["CS 201 - 2-1", "MTH 101 - A"],
         )
 
+    def test_decide_join_request_cannot_approve_inactive_server(self):
+        president = create_user("inactive-server-president@example.com")
+        Membership.objects.create(
+            user=president,
+            server=self.server,
+            role=MembershipRole.PRESIDENT,
+            status=MembershipStatus.ACTIVE,
+        )
+        student = create_user("inactive-server-student@example.com")
+        request = JoinRequest.objects.create(
+            user=student,
+            server=self.server,
+            student_number="20260001",
+            cor_file="private/join-request.pdf",
+        )
+        JoinRequestSubject.objects.create(
+            join_request=request,
+            subject_code="CS 201",
+        )
+        Server.objects.filter(pk=self.server.pk).update(is_active=False)
+
+        with self.assertRaisesMessage(
+            ValidationError,
+            "An inactive server cannot approve join requests.",
+        ):
+            decide_join_request(
+                request_id=request.pk,
+                reviewer=president,
+                decision=RequestStatus.APPROVED,
+                decision_reason="Approve after deletion.",
+            )
+
+        request.refresh_from_db()
+        self.assertEqual(request.status, RequestStatus.PENDING)
+        self.assertFalse(Membership.objects.filter(user=student).exists())
+
     def test_decide_join_request_rejects_a_second_decision_without_changes(self):
         president = create_user("president@example.com")
         Membership.objects.create(
@@ -401,6 +441,7 @@ class JoinRequestServiceTests(TestCase):
             list(membership.subjects.values_list("subject_code", flat=True)),
             ["CS 201 - 2-1"],
         )
+
 
     def test_decide_join_request_rejects_without_reason_and_does_not_create_membership(self):
         president = create_user("president@example.com")
@@ -594,3 +635,87 @@ class JoinRequestServiceTests(TestCase):
         existing_membership.refresh_from_db()
         self.assertEqual(existing_membership.role, MembershipRole.STUDENT)
         self.assertEqual(existing_membership.status, MembershipStatus.ACTIVE)
+
+
+@skipUnless(
+    connection.vendor == "postgresql",
+    "PostgreSQL row-lock concurrency is not verified on this database.",
+)
+class JoinRequestDeletionRaceTests(TransactionTestCase):
+    def setUp(self):
+        self.president = create_user("join-race-president@example.com")
+        self.student = create_user("join-race-student@example.com")
+        self.server = Server.objects.create(
+            name="Join Request Race Server",
+            slug="join-request-race-server",
+        )
+        Membership.objects.create(
+            user=self.president,
+            server=self.server,
+            role=MembershipRole.PRESIDENT,
+            status=MembershipStatus.ACTIVE,
+        )
+        self.request = JoinRequest.objects.create(
+            user=self.student,
+            server=self.server,
+            student_number="20260002",
+            cor_file="private/join-race.pdf",
+        )
+        JoinRequestSubject.objects.create(
+            join_request=self.request,
+            subject_code="CS 201",
+        )
+
+    def test_server_deletion_wins_before_join_approval(self):
+        worker_pid = Queue()
+
+        def approve_request():
+            connections.close_all()
+            try:
+                with connections["default"].cursor() as cursor:
+                    cursor.execute("SELECT pg_backend_pid()")
+                    worker_pid.put(cursor.fetchone()[0])
+                reviewer = User.objects.get(pk=self.president.pk)
+                return decide_join_request(
+                    request_id=self.request.pk,
+                    reviewer=reviewer,
+                    decision=RequestStatus.APPROVED,
+                    decision_reason="Concurrent approval.",
+                )
+            finally:
+                connections.close_all()
+
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            with transaction.atomic():
+                Server.objects.select_for_update().get(pk=self.server.pk)
+                future = executor.submit(approve_request)
+                _wait_for_postgres_lock(worker_pid.get(timeout=10))
+                Server.objects.filter(pk=self.server.pk).update(is_active=False)
+
+            with self.assertRaises(ValidationError):
+                future.result(timeout=30)
+
+        self.request.refresh_from_db()
+        self.assertEqual(self.request.status, RequestStatus.PENDING)
+        self.assertFalse(
+            Membership.objects.filter(
+                user=self.student,
+                server=self.server,
+                status=MembershipStatus.ACTIVE,
+            ).exists()
+        )
+
+
+def _wait_for_postgres_lock(pid, timeout=10):
+    deadline = monotonic() + timeout
+    while monotonic() < deadline:
+        with connection.cursor() as cursor:
+            cursor.execute(
+                "SELECT wait_event_type FROM pg_stat_activity WHERE pid = %s",
+                [pid],
+            )
+            row = cursor.fetchone()
+        if row and row[0] == "Lock":
+            return
+        sleep(0.02)
+    raise AssertionError("Worker did not block on a PostgreSQL row lock.")

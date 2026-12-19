@@ -16,17 +16,23 @@ body {
 
 .site-header {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     gap: 0.75rem;
-    padding: 1.5rem clamp(1.5rem, 8vw, 8rem);
-    border-bottom: 1px solid #293b31;
+    min-height: 52px;
+    padding: 0.65rem 1.25rem;
+    border-bottom: 1px solid #40594c;
+    background: #101a15;
 }
 
 .brand {
     color: inherit;
-    font-size: 1.35rem;
+    font-size: 1.05rem;
     font-weight: 750;
     text-decoration: none;
+}
+
+.brand-caption {
+    font-size: 0.85rem;
 }
 
 .brand-caption,
@@ -523,6 +529,659 @@ h1 {
     font-size: clamp(2rem, 4vw, 3rem);
     line-height: 1.15;
     margin-bottom: 1rem;
+}
+
+.subject-channel-modal-page {
+    position: relative;
+}
+
+.channel-modal-close {
+    position: absolute;
+    top: 1rem;
+    right: 1.25rem;
+    font-size: 2rem;
+    line-height: 1;
+    text-decoration: none;
+}
+
+.server-space {
+    display: grid;
+    grid-template-columns: minmax(220px, 280px) 1fr;
+    min-height: calc(100vh - 70px);
+}
+
+.server-sidebar {
+    padding: 1.25rem 0.75rem;
+    background: #f2b807;
+    color: #1f2329;
+}
+
+.server-sidebar-heading {
+    display: grid;
+    gap: 0.2rem;
+    padding: 0 0.5rem 0.75rem;
+    text-align: left;
+}
+
+.server-sidebar-heading strong {
+    font-size: 1rem;
+    line-height: 1.2;
+}
+
+.server-role {
+    font-size: 0.75rem;
+    text-transform: capitalize;
+}
+
+.server-create-channel {
+    width: 100%;
+    margin: 0.5rem 0 0.75rem;
+    padding: 0.55rem 0.65rem;
+    box-sizing: border-box;
+    border: 0;
+    border-radius: 0.35rem;
+    background: #245c43;
+    color: #fff;
+    text-align: center;
+    font-size: 0.8125rem;
+    font-weight: 700;
+    cursor: pointer;
+}
+
+.server-channel-nav {
+    display: grid;
+    gap: 0.12rem;
+}
+
+.server-channel-nav a {
+    padding: 0.45rem 0.55rem;
+    border-radius: 0.25rem;
+    color: #1f2329;
+    font-size: 0.875rem;
+    line-height: 1.25;
+}
+
+.server-channel-nav a:hover {
+    background: #00000012;
+}
+
+.server-main {
+    padding: clamp(1.25rem, 3vw, 2.5rem);
+    background: #ed9dac;
+}
+
+.server-main-header,
+.server-section-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem;
+}
+
+.server-main-header h1 {
+    margin: 0;
+    font-size: clamp(1.5rem, 3vw, 2.25rem);
+}
+
+.server-overview {
+    max-width: 70ch;
+    margin: 1.5rem 0 3rem;
+}
+
+.server-subject-grid {
+    margin: 2rem 0;
+}
+
+.subject-card-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+    gap: 1rem;
+    margin-top: 1rem;
+}
+
+.subject-card {
+    display: grid;
+    gap: 0.35rem;
+    min-height: 72px;
+    padding: 0.85rem;
+    border-radius: 0.5rem;
+    background: #fff;
+    color: #18251f;
+    text-decoration: none;
+}
+
+.role-management-panel {
+    margin: 1.25rem 0;
+    padding: 0.85rem 1rem;
+    border-radius: 0.45rem;
+    background: #fff8;
+}
+
+.role-management-panel h2 {
+    margin: 0 0 0.65rem;
+    font-size: 1rem;
+}
+
+.role-management-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.45rem 1rem;
+}
+
+.role-management-actions a {
+    color: #18251f;
+    font-size: 0.875rem;
+}
+
+.server-directory {
+    display: grid;
+    gap: 0.65rem;
+    list-style: none;
+    padding: 0;
+}
+
+.server-directory-card {
+    display: grid;
+    grid-template-columns: 48px 1fr auto;
+    align-items: center;
+    gap: 0.75rem;
+    padding: 0.65rem;
+    border: 1px solid #263d34;
+    border-radius: 0.5rem;
+    background: #1b2b24;
+    text-decoration: none;
+}
+
+.server-directory-icon {
+    display: grid;
+    width: 48px;
+    height: 48px;
+    place-items: center;
+    border-radius: 50%;
+    background: #5865f2;
+    color: #fff;
+    font-weight: 700;
+}
+
+.server-directory-details {
+    display: grid;
+    gap: 0.15rem;
+    color: #f1f5f2;
+    font-size: 0.875rem;
+}
+
+.server-directory-details strong {
+    font-size: 1rem;
+}
+
+.server-directory-action {
+    color: #98d7b5;
+    font-size: 0.8125rem;
+    font-weight: 700;
+}
+
+.server-workspace-shell {
+    display: grid;
+    grid-template-columns: 240px minmax(0, 1fr);
+    min-height: calc(100vh - 70px);
+}
+
+.subject-workspace-shell {
+    grid-template-columns: 240px minmax(0, 1fr) 300px;
+}
+
+.server-home-workspace-shell {
+    grid-template-columns: 240px minmax(0, 1fr) 300px;
+}
+
+.server-home-main {
+    min-width: 0;
+    background: #14221d;
+}
+
+.server-home-header {
+    padding: 1.1rem 1.35rem;
+    border-bottom: 1px solid #40594c;
+    background: #1b3228;
+}
+
+.server-home-header h1 {
+    margin: 0.35rem 0 0.15rem;
+    font-size: 1.45rem;
+}
+
+.server-home-section {
+    color: #98d7b5;
+    font-size: 0.9rem;
+    font-weight: 650;
+}
+
+.server-home-content {
+    display: grid;
+    gap: 1.5rem;
+    padding: 1.25rem 1.35rem;
+}
+
+.server-overview,
+.server-management-panel {
+    padding: 1rem;
+    border: 1px solid #40594c;
+    border-radius: 0.55rem;
+    background: #1e3329;
+}
+
+.server-overview h2,
+.server-management-panel h2,
+.server-section-heading h2 {
+    margin-top: 0;
+}
+
+.server-management-panel .role-management-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+}
+
+.server-management-panel .role-management-actions button,
+.server-management-panel .role-management-actions a {
+    border: 1px solid #40594c;
+    border-radius: 0.35rem;
+    background: transparent;
+    color: #98d7b5;
+    padding: 0.5rem 0.7rem;
+    font: inherit;
+    font-size: 0.85rem;
+    text-decoration: none;
+    cursor: pointer;
+}
+
+.server-announcement-rail {
+    max-height: calc(100vh - 70px);
+    overflow-y: auto;
+}
+
+.server-workspace-sidebar {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    padding: 1rem 0.75rem;
+    background: #1a2e24;
+    border-right: 1px solid #40594c;
+    color: #dbdee1;
+}
+
+.server-workspace-heading {
+    display: grid;
+    gap: 0.12rem;
+    padding: 0.35rem 0.5rem 0.75rem;
+    background: #14221d;
+    border: 1px solid #40594c;
+    border-radius: 0.5rem;
+    margin-bottom: 0.35rem;
+}
+
+.server-workspace-heading strong {
+    font-size: 1rem;
+}
+
+.server-workspace-heading span {
+    color: #a6b8ad;
+    font-size: 0.75rem;
+}
+
+.server-workspace-role {
+    text-transform: capitalize;
+}
+
+.nav-label {
+    margin: 0.55rem 0.5rem 0.25rem;
+    color: #a6b8ad;
+    font-size: 0.7rem;
+    font-weight: 700;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+}
+
+.server-workspace-channels a {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.server-workspace-channels {
+    display: grid;
+    gap: 0.12rem;
+}
+
+.server-workspace-channels a,
+.server-workspace-members {
+    min-height: 32px;
+    padding: 0.5rem 0.55rem;
+    border-radius: 0.25rem;
+    color: #b5bac1;
+    font-size: 0.875rem;
+    text-decoration: none;
+}
+
+.server-workspace-channels a:hover,
+.server-workspace-members:hover {
+    background: #35373c;
+    color: #fff;
+}
+
+.server-workspace-channels a.active {
+    background: #2f5342;
+    color: #fff;
+    font-weight: 700;
+}
+
+.server-workspace-channels a span {
+    color: #a6b8ad;
+}
+
+.server-workspace-actions {
+    display: grid;
+    gap: 0.45rem;
+    margin-top: auto;
+}
+
+.server-workspace-actions > a {
+    padding: 0.55rem 0.7rem;
+    border: 1px solid #40594c;
+    border-radius: 0.35rem;
+    color: #98d7b5;
+    font-size: 0.82rem;
+    font-weight: 650;
+    text-align: center;
+    text-decoration: none;
+}
+
+.subject-workspace-main {
+    min-width: 0;
+    background: #14221d;
+}
+
+.subject-workspace-header {
+    padding: 1.1rem 1.35rem;
+    border-bottom: 1px solid #40594c;
+    background: #1b3228;
+}
+
+.subject-workspace-header h1 {
+    margin: 0.35rem 0 0.15rem;
+    font-size: 1.45rem;
+}
+
+.subject-workspace-header .subject-code {
+    color: #98d7b5;
+    font-weight: 650;
+}
+
+.subject-professor-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.6rem 1.5rem;
+    margin-top: 0.75rem;
+    color: #a6b8ad;
+    font-size: 0.88rem;
+}
+
+.subject-professor-row strong {
+    color: #e8efe9;
+}
+
+.subject-workspace-admin-links {
+    display: flex;
+    gap: 1rem;
+    margin-top: 0.75rem;
+}
+
+.subject-discussion-feed {
+    display: grid;
+    gap: 0.9rem;
+    max-height: calc(100vh - 260px);
+    overflow-y: auto;
+    padding: 1.25rem 1.35rem 1rem;
+}
+
+.subject-thread {
+    padding: 0.9rem 1rem;
+    border: 1px solid #40594c;
+    border-radius: 0.55rem;
+    background: #1e3329;
+}
+
+.subject-thread-meta {
+    display: flex;
+    justify-content: space-between;
+    gap: 0.75rem;
+    color: #a6b8ad;
+    font-size: 0.8rem;
+}
+
+.subject-thread h2 {
+    margin: 0.55rem 0 0.35rem;
+    font-size: 1rem;
+}
+
+.subject-thread-body {
+    line-height: 1.5;
+}
+
+.subject-thread-actions {
+    margin-top: 0.55rem;
+    font-size: 0.82rem;
+}
+
+.subject-workspace-composer {
+    border-top: 1px solid #40594c;
+    padding: 0.9rem 1.35rem;
+    background: #101a15;
+}
+
+.subject-announcement-rail {
+    min-width: 0;
+    border-left: 1px solid #40594c;
+    background: #17251e;
+}
+
+.subject-announcement-rail-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 1rem;
+    border-bottom: 1px solid #40594c;
+}
+
+.subject-announcement-rail-header h2 {
+    margin: 0;
+    font-size: 0.95rem;
+}
+
+.subject-announcement-rail-body {
+    display: grid;
+    gap: 0.75rem;
+    padding: 0.85rem;
+}
+
+.subject-announcement-card {
+    padding: 0.75rem 0.85rem;
+    border: 1px solid #40594c;
+    border-radius: 0.5rem;
+    background: #14221d;
+}
+
+.subject-announcement-card h3 {
+    margin: 0.35rem 0;
+    font-size: 0.95rem;
+}
+
+.subject-announcement-card p {
+    margin: 0;
+    color: #a6b8ad;
+    font-size: 0.85rem;
+}
+
+.subject-announcement-tag {
+    display: inline-block;
+    padding: 0.15rem 0.4rem;
+    border-radius: 0.25rem;
+    background: #69b68b;
+    color: #14221d;
+    font-size: 0.7rem;
+    font-weight: 700;
+    text-transform: uppercase;
+}
+
+.server-workspace-main {
+    min-width: 0;
+    background: #313338;
+}
+
+.server-workspace-main .subject-page,
+.server-workspace-main .account-page {
+    width: 100%;
+    max-width: 1100px;
+    margin: 0 auto;
+}
+
+.channel-modal-open {
+    overflow: hidden;
+}
+
+.channel-modal[hidden] {
+    display: none;
+}
+
+.channel-modal {
+    position: fixed;
+    z-index: 1000;
+    inset: 0;
+    display: grid;
+    place-items: center;
+}
+
+.channel-modal-backdrop {
+    position: absolute;
+    inset: 0;
+    background: #000a;
+}
+
+.channel-modal-dialog {
+    position: relative;
+    width: min(440px, calc(100% - 2rem));
+    max-height: calc(100vh - 2rem);
+    overflow-y: auto;
+    padding: 1.25rem;
+    border-radius: 0.5rem;
+    background: #313338;
+    color: #f2f3f5;
+    box-shadow: 0 1rem 3rem #0008;
+}
+
+.channel-modal-dialog h2 {
+    margin: 0 2.5rem 1rem 0;
+    font-size: 1.25rem;
+}
+
+.channel-modal-close {
+    position: absolute;
+    top: 0.75rem;
+    right: 0.75rem;
+    border: 0;
+    background: transparent;
+    color: #b5bac1;
+    font-size: 1.5rem;
+    cursor: pointer;
+}
+
+.channel-modal-form {
+    display: grid;
+    gap: 0.5rem;
+}
+
+.channel-modal-form label {
+    margin-top: 0.35rem;
+    font-size: 0.8125rem;
+    font-weight: 700;
+}
+
+.channel-modal-form input {
+    min-height: 38px;
+    box-sizing: border-box;
+    padding: 0.55rem 0.65rem;
+    border: 1px solid #1e1f22;
+    border-radius: 0.25rem;
+    background: #1e1f22;
+    color: #f2f3f5;
+    font: inherit;
+}
+
+.channel-modal-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.5rem;
+    margin-top: 1rem;
+}
+
+@media (max-width: 760px) {
+    .server-workspace-shell {
+        grid-template-columns: 200px minmax(0, 1fr);
+    }
+
+    .subject-workspace-shell,
+    .server-home-workspace-shell {
+        grid-template-columns: 200px minmax(0, 1fr);
+    }
+
+    .subject-announcement-rail {
+        grid-column: 2;
+        border-top: 1px solid #40594c;
+        border-left: 0;
+    }
+}
+
+@media (max-width: 560px) {
+    .server-workspace-shell {
+        grid-template-columns: 1fr;
+    }
+
+    .subject-workspace-shell,
+    .server-home-workspace-shell {
+        grid-template-columns: 1fr;
+    }
+
+    .server-workspace-sidebar {
+        min-height: auto;
+    }
+
+    .subject-announcement-rail {
+        grid-column: 1;
+    }
+}
+
+.server-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin-top: 2.5rem;
+}
+
+@media (max-width: 760px) {
+    .server-space {
+        grid-template-columns: 1fr;
+    }
+
+    .server-sidebar {
+        min-height: auto;
+    }
+
+    .server-main-header,
+    .server-section-heading {
+        align-items: flex-start;
+        flex-direction: column;
+    }
 }
 
 .subject-channel-card .account-intro {

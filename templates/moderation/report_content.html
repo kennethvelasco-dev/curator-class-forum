@@ -18,6 +18,11 @@
             {{ form.reason }}
             {% for error in form.reason.errors %}<p class="form-error">{{ error }}</p>{% endfor %}
         </div>
+        <div class="form-field">
+            {{ form.description.label_tag }}
+            {{ form.description }}
+            {% for error in form.description.errors %}<p class="form-error">{{ error }}</p>{% endfor %}
+        </div>
         <button type="submit" class="button">Submit report</button>
     </form>
 </section>

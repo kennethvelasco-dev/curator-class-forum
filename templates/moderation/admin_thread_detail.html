@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block content %}
+<h1>{{ thread.title }}</h1>
+<p class="thread-author">
+    {% include "discussions/_identity.html" with identity=thread_identity %}
+</p>
+<p>{{ thread.body }}</p>
+<p>Status: {{ thread.moderation_status }}</p>
+{% for r, identity in reply_items %}
+<article class="reply-card">
+    <p class="reply-author">
+        {% include "discussions/_identity.html" with identity=identity %}
+    </p>
+    <div class="reply-body">{{ r.body }}</div>
+    <p>Status: {{ r.moderation_status }}</p>
+</article>
+{% endfor %}
+{% endblock %}
