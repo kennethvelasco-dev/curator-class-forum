@@ -802,7 +802,11 @@ class AccountDashboardTests(TestCase):
             ).count(),
             0,
         )
-        self.assertContains(dashboard_response, f'href="{feed_url}"')
+        self.assertContains(
+            dashboard_response,
+            f'href="{reverse("servers:server_home", args=[server.pk])}"',
+        )
+        self.assertNotContains(dashboard_response, f'href="{feed_url}"')
 
         feed_response = self.client.get(feed_url)
 
@@ -880,13 +884,17 @@ class AccountDashboardTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(
             response,
+            f'href="{reverse("servers:server_home", args=[server.pk])}"',
+        )
+        self.assertNotContains(
+            response,
             f'href="{reverse("announcements:feed", args=[server.pk])}"',
         )
-        self.assertContains(
+        self.assertNotContains(
             response,
             f'href="{reverse("channels:rules", args=[server.pk])}"',
         )
-        self.assertContains(
+        self.assertNotContains(
             response,
             f'href="{reverse("channels:subject", args=[server.pk, subject.pk])}"',
         )

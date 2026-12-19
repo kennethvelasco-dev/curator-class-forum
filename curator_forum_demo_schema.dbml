@@ -1,0 +1,281 @@
+Table accounts_emailverificationtoken {
+  id bigint [pk]
+  token_hash varchar(64) [not null, unique]
+  created_at timestamptz [not null]
+  used_at timestamptz
+  user_id bigint [not null]
+}
+
+Table accounts_pendingregistration {
+  id bigint [pk]
+  email varchar(254) [not null]
+  token_hash varchar(64) [not null, unique]
+  created_at timestamptz [not null]
+}
+
+Table accounts_user {
+  id bigint [pk]
+  password varchar(128) [not null]
+  last_login timestamptz
+  is_superuser boolean [not null]
+  is_staff boolean [not null]
+  is_active boolean [not null]
+  date_joined timestamptz [not null]
+  email varchar(254) [not null, unique]
+  consent_accepted boolean [not null]
+  consent_at timestamptz
+  consent_version varchar(20) [not null]
+  full_name varchar(255) [not null]
+  is_email_verified boolean [not null]
+  session_auth_version integer [not null]
+}
+
+Table announcements_announcement {
+  id bigint [pk]
+  title varchar(255) [not null]
+  body text [not null]
+  tag varchar(32) [not null]
+  class_status varchar(16) [not null]
+  event_date date
+  event_time time
+  location_or_link varchar(500) [not null]
+  is_edited boolean [not null]
+  created_at timestamptz [not null]
+  author_id bigint [not null]
+  subject_channel_id bigint [not null]
+  submission_id uuid [unique]
+  server_id bigint
+}
+
+Table announcements_calendarevent {
+  id bigint [pk]
+  status varchar(16) [not null]
+  cancelled_at timestamptz
+  announcement_id bigint [not null, unique]
+}
+
+Table channels_channel {
+  id bigint [pk]
+  name varchar(100) [not null]
+  slug varchar(64) [not null, unique]
+  channel_type varchar(20) [not null]
+  created_at timestamptz [not null]
+  server_id bigint [not null, unique]
+  office_hours varchar(255) [not null, default: '']
+  professor_email varchar(254) [not null, default: '']
+  professor_name varchar(255) [not null, default: '']
+  edit_version integer [not null, default: 1]
+  subject_code varchar(64)
+  subject_code_normalized varchar(192)
+}
+
+Table discussions_reply {
+  id bigint [pk]
+  body text [not null]
+  is_anonymous boolean [not null]
+  is_edited boolean [not null]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+  author_id bigint [not null, unique]
+  thread_id bigint [not null, unique]
+  submission_key uuid [unique]
+  moderation_reason text [not null]
+  moderation_status varchar(16) [not null]
+}
+
+Table discussions_thread {
+  id bigint [pk]
+  title varchar(255) [not null]
+  body text [not null]
+  is_anonymous boolean [not null]
+  is_edited boolean [not null]
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+  author_id bigint [not null]
+  channel_id bigint [not null]
+  moderation_reason text [not null]
+  moderation_status varchar(16) [not null]
+}
+
+Table discussions_threadalias {
+  id bigint [pk]
+  label varchar(9) [not null, unique]
+  created_at timestamptz [not null]
+  thread_id bigint [not null, unique]
+  user_id bigint [not null, unique]
+}
+
+Table moderation_abuseofauthorityreport {
+  id bigint [pk]
+  description text [not null]
+  submission_key uuid [not null, unique]
+  created_at timestamptz [not null]
+  reporter_id bigint [not null, unique]
+  server_id bigint [not null]
+  resolution_note text [not null, default: '']
+  resolved_at timestamptz
+  resolved_by_id bigint
+  status varchar(16) [not null, default: 'open']
+}
+
+Table moderation_contentreport {
+  id bigint [pk]
+  reason varchar(16) [not null]
+  submission_key uuid [not null, unique]
+  outcome varchar(16) [not null]
+  outcome_reason text [not null]
+  decided_at timestamptz
+  created_at timestamptz [not null]
+  decided_by_id bigint
+  reply_id bigint
+  reporter_id bigint [not null, unique]
+  server_id bigint [not null]
+  thread_id bigint
+  description text
+  is_archived boolean [not null, default: false]
+}
+
+Table moderation_moderationauditlog {
+  id bigint [pk]
+  action varchar(24) [not null]
+  reason text [not null]
+  event_key varchar(160) [not null, unique]
+  created_at timestamptz [not null]
+  actor_id bigint [not null]
+  authority_report_id bigint
+  reply_id bigint
+  report_id bigint
+  server_id bigint
+  thread_id bigint
+}
+
+Table notifications_notification {
+  id bigint [pk]
+  kind varchar(32) [not null]
+  message varchar(2200) [not null]
+  event_key varchar(160) [not null, unique]
+  is_read boolean [not null]
+  created_at timestamptz [not null]
+  announcement_id bigint
+  reply_id bigint
+  user_id bigint [not null, unique]
+  thread_id bigint
+}
+
+Table servers_joinrequest {
+  id bigint [pk]
+  student_number varchar(64) [not null]
+  status varchar(20) [not null]
+  cor_file varchar(255)
+  decision_reason text [not null]
+  reviewed_at timestamptz
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+  reviewed_by_id bigint
+  user_id bigint [not null]
+  server_id bigint [not null]
+  cor_cleanup_status varchar(16) [not null]
+  cor_cleanup_attempts integer [not null]
+  cor_cleanup_last_attempt_at timestamptz
+}
+
+Table servers_joinrequestsubject {
+  id bigint [pk]
+  subject_code varchar(64) [not null, unique]
+  subject_name varchar(255) [not null]
+  created_at timestamptz [not null]
+  join_request_id bigint [not null, unique]
+}
+
+Table servers_membership {
+  id bigint [pk]
+  role varchar(20) [not null]
+  status varchar(20) [not null]
+  joined_at timestamptz [not null]
+  last_activated_at timestamptz [not null]
+  left_at timestamptz
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+  user_id bigint [not null, unique]
+  server_id bigint [not null, unique]
+}
+
+Table servers_membershipsubject {
+  id bigint [pk]
+  subject_code varchar(64) [not null, unique]
+  subject_name varchar(255) [not null]
+  created_at timestamptz [not null]
+  membership_id bigint [not null, unique]
+  subject_code_normalized varchar(192) [unique]
+}
+
+Table servers_server {
+  id bigint [pk]
+  name varchar(255) [not null]
+  section varchar(64) [not null]
+  slug varchar(100) [not null, unique]
+  description text [not null]
+  is_active boolean [not null]
+  created_at timestamptz [not null]
+  created_by_id bigint
+}
+
+Table servers_serverrequest {
+  id bigint [pk]
+  proposed_name varchar(255) [not null]
+  proposed_section varchar(64) [not null]
+  status varchar(20) [not null]
+  cor_file varchar(255)
+  decision_reason text [not null]
+  reviewed_at timestamptz
+  created_at timestamptz [not null]
+  updated_at timestamptz [not null]
+  created_server_id bigint [unique]
+  requester_id bigint [not null]
+  reviewed_by_id bigint
+  cor_cleanup_status varchar(16) [not null]
+  cor_cleanup_attempts integer [not null]
+  cor_cleanup_last_attempt_at timestamptz
+}
+
+Ref accounts_emailverifi_user_id_4ff4e6c5_fk_accounts_: accounts_emailverificationtoken.user_id > accounts_user.id
+Ref announcements_announ_author_id_47b59c69_fk_accounts_: announcements_announcement.author_id > accounts_user.id
+Ref announcements_announ_subject_channel_id_fec73b75_fk_channels_: announcements_announcement.subject_channel_id > channels_channel.id
+Ref announcements_announcement_server_id_fkey: announcements_announcement.server_id > servers_server.id
+Ref announcements_calend_announcement_id_36d811a1_fk_announcem: announcements_calendarevent.announcement_id > announcements_announcement.id
+Ref channels_channel_server_id_425503b0_fk_servers_server_id: channels_channel.server_id > servers_server.id
+Ref discussions_reply_author_id_d429f2d1_fk_accounts_user_id: discussions_reply.author_id > accounts_user.id
+Ref discussions_reply_thread_id_bc5b9aa7_fk_discussions_thread_id: discussions_reply.thread_id > discussions_thread.id
+Ref discussions_thread_author_id_bfc593d4_fk_accounts_user_id: discussions_thread.author_id > accounts_user.id
+Ref discussions_thread_channel_id_824ace00_fk_channels_channel_id: discussions_thread.channel_id > channels_channel.id
+Ref discussions_threadal_thread_id_e9e6c1ff_fk_discussio: discussions_threadalias.thread_id > discussions_thread.id
+Ref discussions_threadalias_user_id_537d8919_fk_accounts_user_id: discussions_threadalias.user_id > accounts_user.id
+Ref moderation_abuseofau_reporter_id_4868f466_fk_accounts_: moderation_abuseofauthorityreport.reporter_id > accounts_user.id
+Ref moderation_abuseofau_resolved_by_id_a8053cdf_fk_accounts_: moderation_abuseofauthorityreport.resolved_by_id > accounts_user.id
+Ref moderation_abuseofau_server_id_cec12ef0_fk_servers_s: moderation_abuseofauthorityreport.server_id > servers_server.id
+Ref moderation_contentre_decided_by_id_0c36603f_fk_accounts_: moderation_contentreport.decided_by_id > accounts_user.id
+Ref moderation_contentre_reply_id_4e495e75_fk_discussio: moderation_contentreport.reply_id > discussions_reply.id
+Ref moderation_contentre_reporter_id_0e808555_fk_accounts_: moderation_contentreport.reporter_id > accounts_user.id
+Ref moderation_contentre_server_id_5f797812_fk_servers_s: moderation_contentreport.server_id > servers_server.id
+Ref moderation_contentre_thread_id_2bc3970b_fk_discussio: moderation_contentreport.thread_id > discussions_thread.id
+Ref moderation_moderatio_actor_id_67ce3393_fk_accounts_: moderation_moderationauditlog.actor_id > accounts_user.id
+Ref moderation_moderatio_authority_report_id_5b23f0df_fk_moderatio: moderation_moderationauditlog.authority_report_id > moderation_abuseofauthorityreport.id
+Ref moderation_moderatio_reply_id_2834bcc5_fk_discussio: moderation_moderationauditlog.reply_id > discussions_reply.id
+Ref moderation_moderatio_report_id_d7575b96_fk_moderatio: moderation_moderationauditlog.report_id > moderation_contentreport.id
+Ref moderation_moderatio_server_id_485b08b6_fk_servers_s: moderation_moderationauditlog.server_id > servers_server.id
+Ref moderation_moderatio_thread_id_7767ba09_fk_discussio: moderation_moderationauditlog.thread_id > discussions_thread.id
+Ref notifications_notifi_announcement_id_d39508d7_fk_announcem: notifications_notification.announcement_id > announcements_announcement.id
+Ref notifications_notifi_reply_id_687287a0_fk_discussio: notifications_notification.reply_id > discussions_reply.id
+Ref notifications_notifi_thread_id_a3a4ed28_fk_discussio: notifications_notification.thread_id > discussions_thread.id
+Ref notifications_notification_user_id_b5e8c0ff_fk_accounts_user_id: notifications_notification.user_id > accounts_user.id
+Ref servers_joinrequest_reviewed_by_id_b55d808d_fk_accounts_user_id: servers_joinrequest.reviewed_by_id > accounts_user.id
+Ref servers_joinrequest_server_id_6477c696_fk_servers_server_id: servers_joinrequest.server_id > servers_server.id
+Ref servers_joinrequest_user_id_4db02105_fk_accounts_user_id: servers_joinrequest.user_id > accounts_user.id
+Ref servers_joinrequests_join_request_id_84f5ad78_fk_servers_j: servers_joinrequestsubject.join_request_id > servers_joinrequest.id
+Ref servers_membership_server_id_d79f358f_fk_servers_server_id: servers_membership.server_id > servers_server.id
+Ref servers_membership_user_id_94f738a1_fk_accounts_user_id: servers_membership.user_id > accounts_user.id
+Ref servers_membershipsu_membership_id_2155460d_fk_servers_m: servers_membershipsubject.membership_id > servers_membership.id
+Ref servers_server_created_by_id_9f1a771b_fk_accounts_user_id: servers_server.created_by_id > accounts_user.id
+Ref servers_serverreques_created_server_id_e805300a_fk_servers_s: servers_serverrequest.created_server_id > servers_server.id
+Ref servers_serverreques_reviewed_by_id_42426cad_fk_accounts_: servers_serverrequest.reviewed_by_id > accounts_user.id
+Ref servers_serverrequest_requester_id_3249013d_fk_accounts_user_id: servers_serverrequest.requester_id > accounts_user.id

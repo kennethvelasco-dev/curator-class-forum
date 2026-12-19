@@ -30,81 +30,24 @@
         <h2 class="account-section-title">Your class servers</h2>
 
         {% if memberships %}
-            <ul class="server-list">
+            <ul class="server-list server-directory">
                 {% for membership in memberships %}
-                    <li class="server-list-item{% if active_server and membership.server_id == active_server.pk %} is-active{% endif %}">
-                        <div>
-                            <strong>{{ membership.server.name }}</strong>
-                            {% if membership.server.section %}
-                                <span class="muted">({{ membership.server.section }})</span>
-                            {% endif %}
-                            <span class="role-badge">{{ membership.get_role_display }}</span>
-                        </div>
-
-                        {% if membership.role == "president" or membership.role == "officer" %}
-                            <a href="{% url 'servers:server_member_list' membership.server_id %}">
-                                View members
-                            </a>
-                        {% endif %}
-
-                        {% if active_server and membership.server_id == active_server.pk %}
-                            <span class="current-server-label">Current</span>
-                        {% else %}
-                            <form method="post" action="{% url 'servers:switch_server' %}" class="inline-form">
-                                {% csrf_token %}
-                                <input type="hidden" name="server_id" value="{{ membership.server_id }}">
-                                <button class="button button-secondary" type="submit">Switch</button>
-                            </form>
-                        {% endif %}
+                    <li>
+                        <a class="server-directory-card" href="{% url 'servers:server_home' membership.server_id %}">
+                            <span class="server-directory-icon" aria-hidden="true">
+                                {{ membership.server.name|slice:":1"|upper }}
+                            </span>
+                            <span class="server-directory-details">
+                                <strong>{{ membership.server.name }}</strong>
+                                {% if membership.server.section %}
+                                    <span>{{ membership.server.section }}</span>
+                                {% endif %}
+                            </span>
+                            <span class="server-directory-action">Open</span>
+                        </a>
                     </li>
                 {% endfor %}
             </ul>
-
-            {% if active_server %}
-                <section class="server-channels">
-                    <h3>Channels — {{ active_server.name }}</h3>
-
-                    {% if accessible_channels %}
-                        <ul class="channel-list">
-                            {% for channel in accessible_channels %}
-                                <li>
-                                    {% if channel.channel_type == "rules" %}
-                                        <a href="{% url 'channels:rules' active_server.pk %}">
-                                            {{ channel.name }}
-                                        </a>
-                                    {% elif channel.channel_type == "announcements" %}
-                                        <a href="{% url 'announcements:feed' active_server.pk %}">
-                                            {{ channel.name }}
-                                        </a>
-                                    {% elif channel.channel_type == "subject" %}
-                                        <a href="{% url 'channels:subject' active_server.pk channel.pk %}">
-                                            {{ channel.name }}
-                                        </a>
-                                    {% else %}
-                                        {{ channel.name }}
-                                    {% endif %}
-
-                                    <span class="muted">
-                                        {{ channel.get_channel_type_display }}
-                                    </span>
-                                </li>
-                            {% endfor %}
-                        </ul>
-                    {% else %}
-                        <p class="muted">
-                            No channels are currently available.
-                        </p>
-                    {% endif %}
-                </section>
-            {% endif %}
-
-            {% if active_server and is_president_of_active %}
-                <p class="account-intro">
-                    <a href="{% url 'servers:transfer_presidency' active_server.pk %}">
-                        Transfer President title for {{ active_server.name }}
-                    </a>
-                </p>
-            {% endif %}
 
         {% else %}
             <p class="account-intro muted">

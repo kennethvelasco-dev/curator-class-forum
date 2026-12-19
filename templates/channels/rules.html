@@ -1,9 +1,13 @@
 
 {% extends "base.html" %}
+{% load static %}
 
 {% block title %}Class Rules - Curator{% endblock %}
 
 {% block content %}
+<div class="server-workspace-shell">
+{% include "servers/_server_workspace.html" %}
+<main class="server-workspace-main">
 <section class="account-page rules-page">
     <div class="account-card rules-card">
 
@@ -121,4 +125,7 @@
 
     </div>
 </section>
+</main>
+</div>
+<script src="{% static 'js/channel-modal.js' %}?v=workspace-20261219" defer></script>
 {% endblock %}

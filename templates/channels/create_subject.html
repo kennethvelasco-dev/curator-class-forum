@@ -4,10 +4,11 @@
 {% block title %}Create Subject Channel | Curator{% endblock %}
 
 {% block content %}
-<section class="subject-channel-page">
+<section class="subject-channel-page subject-channel-modal-page">
     <div class="account-card subject-channel-card">
+        <a class="channel-modal-close" href="{% url 'servers:server_home' server.pk %}" aria-label="Close channel creation">&times;</a>
         <p class="eyebrow">{{ server.name }}</p>
-        <h1>Create Subject Channel</h1>
+        <h1>Create Channel</h1>
         <p class="account-intro">
             Add a subject channel for this class server. Only students whose
             approved Certificate of Registration includes the subject can
@@ -50,7 +51,7 @@
             {% endfor %}
 
             <button type="submit" class="button">
-                Create Subject Channel
+                Create Channel
             </button>
         </form>
     </div>
